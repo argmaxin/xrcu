@@ -319,10 +319,11 @@ XRCU_TEST(alloc_zero_leak_after_multimonitor_churn)
     CHECK(wait_until([&] {
         return g_single_count.load() == kThreads * kPerThread;
     }));
-	CHECK(wait_until([&] {
-		return g_single_count.load() == kThreads * kPerThread
-			&& xrcu_reclaimed(r) == static_cast<uint64_t>(kThreads * kPerThread);
-	}));
+    CHECK(wait_until([&] {
+        return g_single_count.load() == kThreads * kPerThread
+            && xrcu_reclaimed(r)
+                   == static_cast<uint64_t>(kThreads * kPerThread);
+    }));
 
     xrcu_destroy(r);
     CHECK_EQ(ta.bytes_live.load(), 0u);
