@@ -26,8 +26,7 @@ LDFLAGS 	= -Wl,-O1 \
 			-Wl,-z,pack-relative-relocs \
 			-Wl,-z,now,-z,relro \
 			-Wl,--no-as-needed \
-			-Wl,--as-needed \
-			-ljemalloc
+			-Wl,--as-needed 
 
 CFLAGS 		= -std=c11 \
 			-MMD \
