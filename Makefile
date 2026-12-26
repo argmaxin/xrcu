@@ -156,7 +156,7 @@ EXAMPLE_BINS := \
 .PHONY: examples run-examples
 
 run-examples: examples
-	for i in $(EXAMPLE_BINS); do $(BUILD_DIR)/$$i;done
+	@set -e;for i in $(EXAMPLE_BINS); do $(BUILD_DIR)/$$i;done
 
 examples: $(BUILD_DIR)/examples $(EXAMPLE_BINS)
 

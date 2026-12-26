@@ -1,0 +1,116 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master, unstable]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: ${{ matrix.arch }} / ${{ matrix.cc }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            arch: x86_64
+            cc: gcc
+            cxx: g++
+          - os: ubuntu-24.04
+            arch: x86_64
+            cc: clang
+            cxx: clang++
+          - os: ubuntu-24.04-arm
+            arch: arm64
+            cc: gcc
+            cxx: g++
+          - os: ubuntu-24.04-arm
+            arch: arm64
+            cc: clang
+            cxx: clang++
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang
+
+      - name: Build library, tests, and examples
+        run: |
+          make CC=${{ matrix.cc }} CXX=${{ matrix.cxx }} build gtest examples
+
+      - name: Run unit tests
+        run: |
+          make CC=${{ matrix.cc }} CXX=${{ matrix.cxx }} test
+
+      - name: Run examples
+        run: |
+          make CC=${{ matrix.cc }} CXX=${{ matrix.cxx }} run-examples
+
+  fuzz-tsan:
+    name: Fuzz (Standalone + LibFuzzer/TSan)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Clang
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential clang
+
+      - name: Build fuzzers
+        run: make CC=clang CXX=clang++ gfuzz
+
+      - name: Run fuzzers (short CI budget)
+        run: |
+          set -e
+          for bin in build/fuzz_*; do
+            case "$bin" in
+              *.o|*_lf) continue ;;
+            esac
+            "$bin" 50000
+          done
+          for bin in build/*_lf; do
+            [ -x "$bin" ] || continue
+            mkdir -p "build/corpus/$(basename "$bin")"
+            TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1" \
+              "$bin" "build/corpus/$(basename "$bin")" \
+              -max_total_time=20 \
+              -artifact_prefix="build/corpus/$(basename "$bin")/"
+          done
+
+  lean-verify:
+    name: Lean 4 Formal Verification
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Lean 4 (elan)
+        run: |
+          curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
+            | sh -s -- -y --default-toolchain stable
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+
+      - name: Verify proofs
+        run: make lean4-xrcu-prover
+
+  fmt-check:
+    name: Format Check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install clang-format
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-format
+
+      - name: Check formatting
+        run: make fmt-check
