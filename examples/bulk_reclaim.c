@@ -11,7 +11,7 @@
  * I am too lazy to rewrite things so
  * deal with this patch. Thanks in advance!
  */
-#    define malloc(x) _aligned_malloc(sizeof(max_align_t), x) /* hack!!! */
+#    define malloc(x) _aligned_malloc(x, sizeof(max_align_t)) /* hack!!! */
 #    define aligned_alloc(x, y)                                                \
         _aligned_malloc(y, x) /* yup, classic windows! */
 #    define free(x) _aligned_free(x)
