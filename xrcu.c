@@ -52,7 +52,7 @@
 #        define WIN32_LEAN_AND_MEAN
 #    endif /*& !defined(WIN32_LEAN_AND_MEAN) */
 /* apparently windows doesn't like including sub-headers explicitly */
-#	 include <windows.h>
+#    include <windows.h>
 #else
 #    include <sched.h>
 #    include <sys/syscall.h>
