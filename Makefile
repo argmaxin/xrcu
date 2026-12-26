@@ -27,6 +27,12 @@ LIB_IMPLIB := $(BUILD_DIR)/libxrcu.$(IMP_EXT)
 
 $(XRCU_LIB): $(MKFILE_DIR)/xrcu.c $(MKFILE_DIR)/xrcu.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) /DXRCU_BUILD /LD $< /Fe$@ /link /IMPLIB:$(LIB_IMPLIB) $(LDFLAGS)
+else ifneq ($(IS_MINGW),)
+LIB_IMPLIB := $(BUILD_DIR)/libxrcu.$(IMP_EXT)
+
+$(XRCU_LIB): $(MKFILE_DIR)/xrcu.c $(MKFILE_DIR)/xrcu.h | $(BUILD_DIR)
+	$(CC) -shared -pthread -DXRCU_BUILD $(CFLAGS) $< -o $@ -Wl,--out-implib,$(LIB_IMPLIB) $(LDFLAGS)
+	$(STRIP) --strip-unneeded $@
 else
 $(XRCU_LIB): $(MKFILE_DIR)/xrcu.c $(MKFILE_DIR)/xrcu.h | $(BUILD_DIR)
 	$(CC) -shared -pthread -fvisibility=hidden -fPIC $(CFLAGS) $< -o $@ $(LDFLAGS)
@@ -83,7 +89,7 @@ endif
 else
 	STATIC_CC_CMD :=
 	STATIC_CC_OBJ :=
-ifneq ($(IS_CLANG_CL),)
+ifneq ($(IS_CLANG_CL)$(IS_MINGW),)
 	SHARED_CC_LIB := $(LIB_IMPLIB)
 else
 	SHARED_CC_LIB := -L$(BUILD_DIR) -Wl,-rpath,$(BUILD_DIR) -lxrcu
@@ -210,6 +216,8 @@ $(BUILD_DIR)/examples: | $(BUILD_DIR)
 $(BUILD_DIR)/examples/%$(EXE_EXT): $(MKFILE_DIR)/examples/%.c $(MKFILE_DIR)/xrcu.h $(XRCU_LIB) | $(BUILD_DIR)/examples
 ifneq ($(IS_CLANG_CL),)
 	$(CC) $(CFLAGS) /I$(MKFILE_DIR) $< $(LIB_IMPLIB) /Fe$@ /link $(LDFLAGS)
+else ifneq ($(IS_MINGW),)
+	$(CC) $(CFLAGS) -I$(MKFILE_DIR) $< $(LIB_IMPLIB) -o $@ $(LDFLAGS)
 else
 	$(CC) $(CFLAGS) -I$(MKFILE_DIR) $< -o $@ $(LDFLAGS) -L$(BUILD_DIR) -Wl,-rpath,$(BUILD_DIR) -lxrcu
 endif
@@ -217,7 +225,7 @@ endif
 examples: $(EXAMPLE_BINS)
 
 run-examples: examples
-ifneq ($(IS_CLANG_CL),)
+ifneq ($(IS_CLANG_CL)$(IS_MINGW),)
 	@set -e; cp $(XRCU_LIB) $(BUILD_DIR)/examples/; for i in $(EXAMPLE_BINS); do "$$i"; done
 else
 	@set -e; for i in $(EXAMPLE_BINS); do "$$i"; done

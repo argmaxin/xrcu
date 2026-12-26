@@ -31,13 +31,13 @@
 #        define __has_attribute(x) 0
 #    endif /*& !defined(__has_attribute) */
 #
-#    if defined(_MSC_VER)
+#    if defined(_WIN32)
 #        if defined(XRCU_BUILD)
 #            define XRCU_API __declspec(dllexport)
 #        else
 #            define XRCU_API __declspec(dllimport)
 #        endif                        /*& defined(XRCU_BUILD) */
-#    elif __has_attribute(visibility) /*& defined(_MSC_VER) */
+#    elif __has_attribute(visibility) /*& defined(_WIN32) */
 #        define XRCU_API __attribute__((visibility("default")))
 #    else
 #        define XRCU_API

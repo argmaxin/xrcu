@@ -37,11 +37,11 @@
 
 #undef XRCU_API
 
-#if defined(_MSC_VER)
+#if defined(_WIN32)
 #    define XRCU_API __declspec(dllexport)
 #else
 #    define XRCU_API
-#endif /*& defined(_MSC_VER) */
+#endif /*& defined(_WIN32) */
 
 #if defined(_MSC_VER) && !defined(__clang__)
 #    error "xrcu: MSVC can screw off, use clang-cl or use mingw/cygwin!"

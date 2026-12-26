@@ -1,7 +1,7 @@
 CC              ?= clang
 CXX             ?= clang++
-FUZZ_CC         ?= clang
-FUZZ_CXX        ?= clang++
+FUZZ_CC         ?= $(CC)
+FUZZ_CXX        ?= $(CXX)
 CLANG_FORMAT    ?= clang-format
 LDCONFIG        ?= ldconfig
 MKDIR           ?= mkdir -p
@@ -11,6 +11,7 @@ STRIP           ?= strip
 ARCH_FLAG       ?= native
 
 IS_CLANG_CL := $(findstring clang-cl,$(notdir $(CC)))
+IS_MINGW    := $(if $(IS_CLANG_CL),,$(findstring mingw,$(shell $(CC) -dumpmachine 2>/dev/null)))
 
 ifneq ($(IS_CLANG_CL),)
 LIB_EXT         ?= dll
@@ -36,9 +37,32 @@ CXXFLAGS        ?= /std:c++20 \
 
 LDFLAGS         ?=
 else
+ifneq ($(IS_MINGW),)
+LIB_EXT         ?= dll
+IMP_EXT         ?= dll.a
+EXE_EXT         ?= .exe
+
+FEATFLAGS       ?= -fstack-protector-strong \
+                   -ftree-vectorize
+
+LDFLAGS         ?= -Wl,-O1 \
+                   -Wl,--as-needed
+else
 LIB_EXT         ?= so
 IMP_EXT         ?=
 EXE_EXT         ?=
+
+FEATFLAGS       ?= -fstack-protector-strong \
+                   -ftree-vectorize \
+                   -fuse-ld=$(CCLD)
+
+LDFLAGS         ?= -Wl,-O1 \
+                   -Wl,--as-needed \
+                   -Wl,-z,pack-relative-relocs \
+                   -Wl,-z,now,-z,relro \
+                   -Wl,--no-as-needed \
+                   -Wl,--as-needed
+endif
 
 OPTFLAGS        ?= -O2 \
                    -march=$(ARCH_FLAG)
@@ -52,17 +76,6 @@ DIAGFLAGS       ?= -Wall \
 ifneq ($(findstring gcc,$(notdir $(CC))),)
 DIAGFLAGS       += -Werror=odr
 endif
-
-FEATFLAGS       ?= -fstack-protector-strong \
-                   -ftree-vectorize \
-                   -fuse-ld=$(CCLD)
-
-LDFLAGS         ?= -Wl,-O1 \
-                   -Wl,--as-needed \
-                   -Wl,-z,pack-relative-relocs \
-                   -Wl,-z,now,-z,relro \
-                   -Wl,--no-as-needed \
-                   -Wl,--as-needed
 
 CFLAGS          ?= -std=c11 \
                    -MMD \

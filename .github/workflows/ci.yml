@@ -65,6 +65,48 @@ jobs:
           make CC=${{ matrix.cc }} \
             CXX=${{ matrix.cxx }} run-examples
 
+  windows-mingw:
+    name: Windows / MinGW-w64 / GCC
+    runs-on: windows-2022
+    defaults:
+      run:
+        shell: msys2 {0}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            make
+
+      - name: Verify toolchain
+        run: |
+          gcc --version
+          make --version
+
+      - name: Build DLL, tests, and examples
+        run: |
+          make -j2 \
+            CC=gcc CXX=g++ \
+            build gtest examples
+
+      - name: Verify DLL artifacts
+        run: |
+          test -f build/libxrcu.dll
+          test -f build/libxrcu.dll.a
+
+      - name: Run unit tests
+        run: |
+          make CC=gcc CXX=g++ test
+
+      - name: Run examples
+        run: |
+          make CC=gcc CXX=g++ run-examples
+
   windows-clang-cl:
     name: Windows / clang-cl / DLL
     runs-on: windows-2022
