@@ -7,8 +7,7 @@ CCLD 			?= mold
 LIB_EXT			?= so
 
 OPTFLAGS 	= -O2 \
-			-march=x86-64-v3 \
-			-mtune=generic 
+			-march=native 
 
 DIAGFLAGS 	= -Wall \
 			-Wextra \
