@@ -69,10 +69,13 @@ See `examples/` (`config_swap.c`, `hazard_list.c`, `bulk_reclaim.c`, `offline_io
 
 ## Portability & Limitations
 
-* Compilers: Clang or GCC with C11 `<stdatomic.h>`, `<threads.h>`, and GNU builtins (`__builtin_expect`, `__builtin_ctzll`, `__builtin_popcountll`). MSVC `cl.exe` is rejected; use Clang/GCC with MinGW/Cygwin or `clang-cl` on Windows.
-* OS support: Linux (v4.14+)  FreeBSD (v14.1+) (`membarrier`), and Windows (`FlushProcessWriteBuffers`). Rest are unsupported.
+* Compilers: Clang or GCC with C11 `<stdatomic.h>`, `<threads.h>`, and GNU builtins. MSVC `cl.exe` is rejected; use Clang/GCC with MinGW/Cygwin or `clang-cl` on Windows.
+* OS support: Linux (v4.14+) & FreeBSD (v14.1+) (`membarrier`), and Windows (`FlushProcessWriteBuffers`). Rest are unsupported.
 * Lean 4 proves the abstract protocol and ordering model rather than machine-checked C code refinement.
-* Primary testing has been on Linux x86-64 (UMA); ARM64, RV64GC/RVA23 or later, FreeBSD, Windows, and NUMA need broader real-hardware runs.
+* Primary testing has been on Linux x86-64 (UMA).
+* Hardware testing on Linux (5.10.4, `rv64imafdc`) has been done for RV64 (`MilkV Duo256M`).
+* Tests in GitHub CI for Windows (Clang-cl + UCRT / GCC + MinGW) and Linux aarm64 has been done. 
+* FreeBSD and NUMA testing in particular is sparse/untested, though should work.
 
 ## License
 
@@ -80,7 +83,7 @@ Licensed under the **LGPL-2.1-or-later**. See [LICENSE.md](LICENSE.md) for detai
 
 ## Contribution
 
-Contributions, bug reports, and platform test results (especially ARM64, RV64GC/RVA23 or later, FreeBSD, Windows, and NUMA) are welcome.
+Contributions, bug reports, and platform test results are welcome.
 
 Before opening a pull request:
 1. Run `make fmt` (or verify with `make fmt-check`).
