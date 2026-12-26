@@ -74,7 +74,7 @@ See `examples/` (`config_swap.c`, `hazard_list.c`, `bulk_reclaim.c`, `offline_io
 * Lean 4 proves the abstract protocol and ordering model rather than machine-checked C code refinement.
 * Primary testing has been on Linux x86-64 (UMA).
 * Hardware testing on Linux (5.10.4, `rv64imafdc`) has been done for RV64 (`MilkV Duo256M`).
-* Tests in GitHub CI for Windows (Clang-cl + UCRT / GCC + MinGW) and Linux aarm64 has been done. 
+* Tests in GitHub CI for Windows (Clang-cl + UCRT / GCC + MinGW) and Linux aarm64 have been done. 
 * FreeBSD and NUMA testing in particular is sparse/untested, though should work.
 
 ## License
