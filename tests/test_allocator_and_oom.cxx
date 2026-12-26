@@ -3,6 +3,16 @@
 #include <atomic>
 #include <cstdint>
 
+#if defined(_WIN32)
+#    include <windows.h>
+#    define x_alloc(x, y)                                                      \
+        _aligned_malloc(y, x) /* yes, sz first, alignment second */
+#    define x_free(x) _aligned_free(x)
+#else
+#    define x_alloc(x, y) std::aligned_alloc(x, y)
+#    define x_free(x)     std::free(x)
+#endif /*& defined(_WIN32) */
+
 using namespace xrcu_test;
 
 static std::atomic<uint64_t> g_al_cnt {0};
@@ -24,7 +34,7 @@ XRCU_TEST(alloc_custom_alignment_verified)
             (void) ctx;
             CHECK(align > 0 && (align & (align - 1)) == 0);
             size_t sz = (size + align - 1) & ~(align - 1);
-            void* p = std::aligned_alloc(align, sz);
+            void* p = x_alloc(align, sz);
             CHECK(p != nullptr);
             CHECK_EQ(reinterpret_cast<uintptr_t>(p) % align, 0u);
             return p;
@@ -34,7 +44,7 @@ XRCU_TEST(alloc_custom_alignment_verified)
         {
             (void) size;
             (void) ctx;
-            std::free(p);
+            x_free(p);
         }
     };
 
