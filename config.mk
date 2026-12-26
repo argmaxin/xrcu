@@ -1,7 +1,7 @@
 CC              ?= clang
 CXX             ?= clang++
-FUZZ_CC         ?= $(CC)
-FUZZ_CXX        ?= $(CXX)
+FUZZ_CC         ?= clang
+FUZZ_CXX        ?= clang++
 CLANG_FORMAT    ?= clang-format
 LDCONFIG        ?= ldconfig
 MKDIR           ?= mkdir -p

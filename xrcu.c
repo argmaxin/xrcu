@@ -33,7 +33,6 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <threads.h>
 
 #undef XRCU_API
 
@@ -89,6 +88,12 @@
  * !__has_attribute(noinline) || !__has_attribute(cold) ||
  * defined(__STDC_NO_ATOMICS__) ||(!defined(_WIN32) &&
  * defined(__STDC_NO_THREADS__)) */
+
+#if defined(__has_include) && __has_include(<threads.h>)
+#    include <threads.h>
+#else
+#    include "c11_pthread_shim.h"
+#endif /*& defined(__has_include) && __has_include(< threads . h >) */
 
 /* its a pain to write these repeatedly
    typedef 'em */
