@@ -3,9 +3,21 @@
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <threads.h>
+
+#if defined(_WIN32)
+/* You don't need to worry about these,
+ * I am too lazy to rewrite things so
+ * deal with this patch. Thanks in advance!
+ */
+#    define malloc(x) _aligned_malloc(sizeof(max_align_t), x) /* hack!!! */
+#    define aligned_alloc(x, y)                                                \
+        _aligned_malloc(y, x) /* yup, classic windows! */
+#    define free(x) _aligned_free(x)
+#endif                        /*& defined(_WIN32) */
 
 struct config
 {

@@ -6,6 +6,17 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#if defined(_WIN32)
+/* You don't need to worry about these,
+ * I am too lazy to rewrite things so
+ * deal with this patch. Thanks in advance!
+ */
+#    define malloc(x) _aligned_malloc(sizeof(max_align_t), x) /* hack!!! */
+#    define aligned_alloc(x, y)                                                \
+        _aligned_malloc(y, x) /* yup, classic windows! */
+#    define free(x) _aligned_free(x)
+#endif                        /*& defined(_WIN32) */
+
 static _Atomic size_t g_alloc_bytes = 0;
 static _Atomic size_t g_bulk_calls = 0;
 static _Atomic size_t g_bulk_items = 0;
