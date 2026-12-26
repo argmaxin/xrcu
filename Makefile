@@ -1,0 +1,151 @@
+include config.mk
+
+.PHONY: all build builddir fmt gppfix ppfix ctags fmt-check
+.PHONY: gfuzz-libfuzz gtest test gbench bench gfuzz default 
+.PHONY: fuzz install init clean gfuzz-std lean4-xrcu-prover
+
+MKFILE_PATH := $(abspath $(lastword $(MAKEFILE_LIST)))
+MKFILE_DIR := $(patsubst %/,%,$(dir $(MKFILE_PATH)))
+BUILD_DIR := $(MKFILE_DIR)/build
+
+FILES := $(shell git -C $(MKFILE_DIR) ls-files '*.c' '*.h' '*.hpp' '*.cxx' '*.cpp')
+
+default: build
+
+all: build gtest gbench gfuzz
+
+$(BUILD_DIR):
+	$(MKDIR) $@
+
+builddir: | $(BUILD_DIR)
+
+LIB := $(BUILD_DIR)/libxrcu.$(LIB_EXT)
+
+$(LIB): $(MKFILE_DIR)/xrcu.c $(MKFILE_DIR)/xrcu.h | $(BUILD_DIR)
+	$(CC) -shared -pthread -fvisibility=hidden -fPIC $(CFLAGS) $< -o $@ $(LDFLAGS)
+	strip --strip-unneeded $@
+
+build: $(LIB)
+
+install: build
+	$(MKDIR) "$(INSTALL_PREFIX)/$(INSTALL_INCDIR)"
+	$(MKDIR) "$(INSTALL_PREFIX)/$(INSTALL_LIBDIR)"
+	$(INSTALL_DATA) $(MKFILE_DIR)/xrcu.h "$(INSTALL_PREFIX)/$(INSTALL_INCDIR)/xrcu.h"
+	$(INSTALL_PROGRAM) $(LIB) "$(INSTALL_PREFIX)/$(INSTALL_LIBDIR)/libxrcu.$(LIB_EXT)"
+
+PPFIX := $(BUILD_DIR)/ppfix
+
+$(PPFIX): $(MKFILE_DIR)/util/ppfix.cxx | $(BUILD_DIR)
+	$(CXX) -o $@ $< $(CXXFLAGS)
+
+gppfix: $(PPFIX)
+
+ppfix: $(PPFIX)
+	@for f in $(FILES); do \
+		$(PPFIX) -i "$$f"; \
+	done
+
+fmt: ppfix
+	clang-format -i $(FILES)
+
+fmt-check:
+	clang-format --dry-run --Werror $(FILES)
+
+ctags:
+	git -C $(MKFILE_DIR) ls-files | ctags -L -
+
+include tests/config.mk
+
+TST_OBJECTS := $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(TST_SOURCES)))
+TEST := $(BUILD_DIR)/test
+
+$(BUILD_DIR)/%.cxx.o: $(MKFILE_DIR)/tests/%.cxx | $(BUILD_DIR)
+	$(CXX) -c $< -o $@ $(CXXFLAGS) $(TST_FLAGS) -I$(MKFILE_DIR)
+
+$(TEST): $(TST_OBJECTS) $(LIB)
+	$(CXX) -o $@ $(TST_OBJECTS) $(CXXFLAGS) $(TST_FLAGS) $(LDFLAGS) \
+		-L$(BUILD_DIR) -Wl,-rpath,$(BUILD_DIR) -lxrcu
+
+gtest: tests/config.mk $(TEST)
+
+test: $(TEST)
+	$(TEST)
+
+include bench/config.mk
+
+BENCH_OBJECTS := $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(BENCH_SOURCES)))
+BENCH := $(BUILD_DIR)/bench
+
+$(BUILD_DIR)/%.cxx.o: $(MKFILE_DIR)/bench/%.cxx | $(BUILD_DIR)
+	$(CXX) -c $< -o $@ $(CXXFLAGS) $(BENCH_FLAGS) -I$(MKFILE_DIR)
+
+$(BENCH): $(BENCH_OBJECTS) $(LIB)
+	$(CXX) -o $@ $(BENCH_OBJECTS) $(CXXFLAGS) $(BENCH_FLAGS) $(LDFLAGS) \
+		-L$(BUILD_DIR) -Wl,-rpath,$(BUILD_DIR) -lxrcu $(BENCH_LDFLAGS)
+
+gbench: bench/config.mk $(BENCH)
+
+bench: $(BENCH)
+	@$(BENCH)
+
+include fuzz/config.mk
+
+FUZZ_MAIN_OBJECT := $(BUILD_DIR)/$(FUZZ_MAIN).o
+FUZZ_OBJECTS := $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(FUZZ_TARGETS)))
+FUZZ_BINS := $(addprefix $(BUILD_DIR)/,$(FUZZ_TARGETS))
+
+$(BUILD_DIR)/%.cxx.o: $(MKFILE_DIR)/fuzz/%.cxx | $(BUILD_DIR)
+	$(CXX) -c $< -o $@ $(CXXFLAGS) $(FUZZ_FLAGS) -I$(MKFILE_DIR)
+
+$(BUILD_DIR)/$(FUZZ_MAIN).o: $(MKFILE_DIR)/fuzz/$(FUZZ_MAIN) | $(BUILD_DIR)
+	$(CXX) -c $< -o $@ $(CXXFLAGS) $(FUZZ_FLAGS) -I$(MKFILE_DIR)
+
+$(BUILD_DIR)/%: $(BUILD_DIR)/%.cxx.o $(FUZZ_MAIN_OBJECT) $(LIB)
+	$(CXX) -o $@ $^ $(CXXFLAGS) $(FUZZ_FLAGS) $(LDFLAGS) \
+		-L$(BUILD_DIR) -Wl,-rpath,$(BUILD_DIR) -lxrcu
+
+gfuzz-std: $(FUZZ_BINS)
+
+LIBFUZZER_BINS := $(addsuffix _lf,$(FUZZ_BINS))
+
+$(BUILD_DIR)/xrcu_fuzz.o: $(MKFILE_DIR)/xrcu.c | $(BUILD_DIR)
+	clang $(FUZZ_LIBFUZZER_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/thrd_tsan_shim.o: $(MKFILE_DIR)/fuzz/thrd_tsan_shim.c | $(BUILD_DIR)
+	clang $(FUZZ_LIBFUZZER_CFLAGS) -c $< -o $@
+
+$(BUILD_DIR)/%_lf: $(MKFILE_DIR)/fuzz/%.cxx $(BUILD_DIR)/xrcu_fuzz.o $(BUILD_DIR)/thrd_tsan_shim.o
+	clang++ $(FUZZ_LIBFUZZER_CXXFLAGS) -I$(MKFILE_DIR) \
+		$(BUILD_DIR)/thrd_tsan_shim.o $< $(BUILD_DIR)/xrcu_fuzz.o -o $@
+
+gfuzz-libfuzz:
+	@if command -v clang --version 2>&1 > /dev/null && \
+		command -v clang++ --version 2>&1 > /dev/null; then \
+		$(MAKE) $(LIBFUZZER_BINS); \
+	fi
+
+gfuzz: gfuzz-std gfuzz-libfuzz
+
+fuzz: builddir
+	@for t in $(FUZZ_TARGETS); do \
+		$(BUILD_DIR)/$$t $(FUZZ_ITERS); \
+	done && \
+	for t in $(FUZZ_TARGETS); do \
+		if [ -f "$(BUILD_DIR)/$${t}_lf" ]; then \
+			$(MKDIR) "$(BUILD_DIR)/corpus/$${t}" && \
+			TSAN_OPTIONS="halt_on_error=1 -handle_int=0" \
+				"$(BUILD_DIR)/$${t}_lf" \
+				"$(BUILD_DIR)/corpus/$${t}" \
+				-max_total_time=$(FUZZ_TIME) \
+				-artifact_prefix="$(BUILD_DIR)/corpus/$${t}/" \
+				|| true; \
+		fi; \
+	done
+
+lean4-xrcu-prover:
+	lean verify/xrcu.lean
+
+init: gppfix build gtest gbench gfuzz
+
+clean:
+	rm -rf "$(BUILD_DIR)" "$(MKFILE_DIR)/tags"
