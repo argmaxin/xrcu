@@ -1,12 +1,13 @@
 include config.mk
 
 .PHONY: all build builddir fmt gppfix ppfix ctags fmt-check
-.PHONY: gfuzz-libfuzz gtest test gbench bench gfuzz default 
+.PHONY: gfuzz-libfuzz gtest test gbench bench gfuzz default
 .PHONY: fuzz install init clean gfuzz-std lean4-xrcu-prover
+.PHONY: examples run-examples
 
 MKFILE_PATH := $(abspath $(lastword $(MAKEFILE_LIST)))
-MKFILE_DIR := $(patsubst %/,%,$(dir $(MKFILE_PATH)))
-BUILD_DIR := $(MKFILE_DIR)/build
+MKFILE_DIR  := $(patsubst %/,%,$(dir $(MKFILE_PATH)))
+BUILD_DIR   := $(MKFILE_DIR)/build
 
 FILES := $(shell git -C $(MKFILE_DIR) ls-files '*.c' '*.h' '*.hpp' '*.cxx' '*.cpp')
 
@@ -21,9 +22,16 @@ builddir: | $(BUILD_DIR)
 
 LIB := $(BUILD_DIR)/libxrcu.$(LIB_EXT)
 
+ifneq ($(IS_CLANG_CL),)
+LIB_IMPLIB := $(BUILD_DIR)/libxrcu.$(IMP_EXT)
+
+$(LIB): $(MKFILE_DIR)/xrcu.c $(MKFILE_DIR)/xrcu.h | $(BUILD_DIR)
+	$(CC) $(CFLAGS) /DXRCU_BUILD /LD $< /Fe$@ /link /IMPLIB:$(LIB_IMPLIB) $(LDFLAGS)
+else
 $(LIB): $(MKFILE_DIR)/xrcu.c $(MKFILE_DIR)/xrcu.h | $(BUILD_DIR)
 	$(CC) -shared -pthread -fvisibility=hidden -fPIC $(CFLAGS) $< -o $@ $(LDFLAGS)
 	$(STRIP) --strip-unneeded $@
+endif
 
 build: $(LIB)
 
@@ -33,10 +41,14 @@ install: build
 	$(INSTALL_DATA) $(MKFILE_DIR)/xrcu.h "$(INSTALL_PREFIX)/$(INSTALL_INCDIR)/xrcu.h"
 	$(INSTALL_PROGRAM) $(LIB) "$(INSTALL_PREFIX)/$(INSTALL_LIBDIR)/libxrcu.$(LIB_EXT)"
 
-PPFIX := $(BUILD_DIR)/ppfix
+PPFIX := $(BUILD_DIR)/ppfix$(EXE_EXT)
 
 $(PPFIX): $(MKFILE_DIR)/util/ppfix.cxx | $(BUILD_DIR)
+ifneq ($(IS_CLANG_CL),)
+	$(CXX) $(CXXFLAGS) $< /Fe$@
+else
 	$(CXX) -o $@ $< $(CXXFLAGS)
+endif
 
 gppfix: $(PPFIX)
 
@@ -46,10 +58,10 @@ ppfix: $(PPFIX)
 	done
 
 fmt: ppfix
-	clang-format -i $(FILES)
+	$(CLANG_FORMAT) -i $(FILES)
 
 fmt-check:
-	clang-format --dry-run --Werror $(FILES)
+	$(CLANG_FORMAT) --dry-run --Werror $(FILES)
 
 ctags:
 	git -C $(MKFILE_DIR) ls-files | ctags -L -
@@ -57,29 +69,43 @@ ctags:
 include tests/config.mk
 
 TST_OBJECTS := $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(TST_SOURCES)))
-TEST := $(BUILD_DIR)/test
-STATIC ?= 0
+TEST        := $(BUILD_DIR)/test$(EXE_EXT)
+STATIC      ?= 0
 
 ifeq ($(STATIC),1)
-	STATIC_CC_OBJ :=  $(BUILD_DIR)/lib_xrcu.o
-	STATIC_CC_CMD := $(CC)  -o  $(STATIC_CC_OBJ) \
-		-c $(MKFILE_DIR)/xrcu.c $(CFLAGS)
+	STATIC_CC_OBJ := $(BUILD_DIR)/lib_xrcu.o
+ifneq ($(IS_CLANG_CL),)
+	STATIC_CC_CMD := $(CC) $(CFLAGS) /c $(MKFILE_DIR)/xrcu.c /Fo$(STATIC_CC_OBJ)
+else
+	STATIC_CC_CMD := $(CC) -o $(STATIC_CC_OBJ) -c $(MKFILE_DIR)/xrcu.c $(CFLAGS)
+endif
 	SHARED_CC_LIB :=
 else
 	STATIC_CC_CMD :=
 	STATIC_CC_OBJ :=
-	SHARED_CC_LIB := -Wl,-rpath,$(BUILD_DIR) -lxrcu 
+ifneq ($(IS_CLANG_CL),)
+	SHARED_CC_LIB := $(LIB_IMPLIB)
+else
+	SHARED_CC_LIB := -L$(BUILD_DIR) -Wl,-rpath,$(BUILD_DIR) -lxrcu
+endif
 endif
 
 $(BUILD_DIR)/%.cxx.o: $(MKFILE_DIR)/tests/%.cxx | $(BUILD_DIR)
+ifneq ($(IS_CLANG_CL),)
+	$(CXX) $(CXXFLAGS) $(TST_FLAGS) /I$(MKFILE_DIR) /c $< /Fo$@
+else
 	$(CXX) -c $< -o $@ $(CXXFLAGS) $(TST_FLAGS) -I$(MKFILE_DIR)
+endif
 
-$(STATIC_CC_OBJ):
+$(STATIC_CC_OBJ): | $(BUILD_DIR)
 	$(STATIC_CC_CMD)
 
 $(TEST): $(TST_OBJECTS) $(STATIC_CC_OBJ) $(LIB)
-	$(CXX) -o $@  $(STATIC_CC_OBJ) $(TST_OBJECTS) $(CXXFLAGS) $(TST_FLAGS) $(LDFLAGS) \
-		-L$(BUILD_DIR) $(SHARED_CC_LIB)
+ifneq ($(IS_CLANG_CL),)
+	$(CXX) $(CXXFLAGS) $(TST_FLAGS) $(STATIC_CC_OBJ) $(TST_OBJECTS) $(SHARED_CC_LIB) /Fe$@ /link $(LDFLAGS)
+else
+	$(CXX) -o $@ $(STATIC_CC_OBJ) $(TST_OBJECTS) $(CXXFLAGS) $(TST_FLAGS) $(LDFLAGS) $(SHARED_CC_LIB)
+endif
 
 gtest: tests/config.mk $(TEST)
 
@@ -89,14 +115,22 @@ test: $(TEST)
 include bench/config.mk
 
 BENCH_OBJECTS := $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(BENCH_SOURCES)))
-BENCH := $(BUILD_DIR)/bench
+BENCH         := $(BUILD_DIR)/bench$(EXE_EXT)
 
 $(BUILD_DIR)/%.cxx.o: $(MKFILE_DIR)/bench/%.cxx | $(BUILD_DIR)
+ifneq ($(IS_CLANG_CL),)
+	$(CXX) $(CXXFLAGS) $(BENCH_FLAGS) /I$(MKFILE_DIR) /c $< /Fo$@
+else
 	$(CXX) -c $< -o $@ $(CXXFLAGS) $(BENCH_FLAGS) -I$(MKFILE_DIR)
+endif
 
 $(BENCH): $(BENCH_OBJECTS) $(LIB) $(STATIC_CC_OBJ)
+ifneq ($(IS_CLANG_CL),)
+	$(CXX) $(CXXFLAGS) $(BENCH_FLAGS) $(BENCH_OBJECTS) $(STATIC_CC_OBJ) $(SHARED_CC_LIB) /Fe$@ /link $(LDFLAGS) $(BENCH_LDFLAGS)
+else
 	$(CXX) -o $@ $(BENCH_OBJECTS) $(STATIC_CC_OBJ) $(CXXFLAGS) $(BENCH_FLAGS) $(LDFLAGS) \
-		-L$(BUILD_DIR) $(SHARED_CC_LIB) $(BENCH_LDFLAGS) $(BENCH_FLAGS_EXTRA)
+		$(SHARED_CC_LIB) $(BENCH_LDFLAGS) $(BENCH_FLAGS_EXTRA)
+endif
 
 gbench: bench/config.mk $(BENCH)
 
@@ -106,8 +140,8 @@ bench: $(BENCH)
 include fuzz/config.mk
 
 FUZZ_MAIN_OBJECT := $(BUILD_DIR)/$(FUZZ_MAIN).o
-FUZZ_OBJECTS := $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(FUZZ_TARGETS)))
-FUZZ_BINS := $(addprefix $(BUILD_DIR)/,$(FUZZ_TARGETS))
+FUZZ_OBJECTS     := $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(FUZZ_TARGETS)))
+FUZZ_BINS        := $(addprefix $(BUILD_DIR)/,$(FUZZ_TARGETS))
 
 $(BUILD_DIR)/%.cxx.o: $(MKFILE_DIR)/fuzz/%.cxx | $(BUILD_DIR)
 	$(CXX) -c $< -o $@ $(CXXFLAGS) $(FUZZ_FLAGS) -I$(MKFILE_DIR)
@@ -124,19 +158,19 @@ gfuzz-std: $(FUZZ_BINS)
 LIBFUZZER_BINS := $(addsuffix _lf,$(FUZZ_BINS))
 
 $(BUILD_DIR)/xrcu_fuzz.o: $(MKFILE_DIR)/xrcu.c | $(BUILD_DIR)
-	clang $(FUZZ_LIBFUZZER_CFLAGS) -c $< -o $@
+	$(FUZZ_CC) $(FUZZ_LIBFUZZER_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/thrd_tsan_shim.o: $(MKFILE_DIR)/fuzz/thrd_tsan_shim.c | $(BUILD_DIR)
-	clang $(FUZZ_LIBFUZZER_CFLAGS) -c $< -o $@
+	$(FUZZ_CC) $(FUZZ_LIBFUZZER_CFLAGS) -c $< -o $@
 
 $(BUILD_DIR)/%_lf: $(MKFILE_DIR)/fuzz/%.cxx $(BUILD_DIR)/xrcu_fuzz.o $(BUILD_DIR)/thrd_tsan_shim.o
-	clang++ $(FUZZ_LIBFUZZER_CXXFLAGS) -I$(MKFILE_DIR) \
+	$(FUZZ_CXX) $(FUZZ_LIBFUZZER_CXXFLAGS) -I$(MKFILE_DIR) \
 		$(BUILD_DIR)/thrd_tsan_shim.o $< $(BUILD_DIR)/xrcu_fuzz.o -o $@
 
 gfuzz-libfuzz:
-	@if command -v clang --version 2>&1 > /dev/null && \
-		command -v clang++ --version 2>&1 > /dev/null; then \
-		$(MAKE) $(LIBFUZZER_BINS); \
+	@if command -v $(FUZZ_CC) >/dev/null 2>&1 && \
+		command -v $(FUZZ_CXX) >/dev/null 2>&1; then \
+		$(MAKE) FUZZ_CC=$(FUZZ_CC) FUZZ_CXX=$(FUZZ_CXX) $(LIBFUZZER_BINS); \
 	fi
 
 gfuzz: gfuzz-std gfuzz-libfuzz
@@ -148,7 +182,7 @@ fuzz: builddir
 	for t in $(FUZZ_TARGETS); do \
 		if [ -f "$(BUILD_DIR)/$${t}_lf" ]; then \
 			$(MKDIR) "$(BUILD_DIR)/corpus/$${t}" && \
-			TSAN_OPTIONS="halt_on_error=1 -handle_int=0" \
+			TSAN_OPTIONS="halt_on_error=1:handle_int=0" \
 				"$(BUILD_DIR)/$${t}_lf" \
 				"$(BUILD_DIR)/corpus/$${t}" \
 				-max_total_time=$(FUZZ_TIME) \
@@ -162,24 +196,32 @@ lean4-xrcu-prover:
 
 init: gppfix build gtest gbench gfuzz
 
-EXAMPLE_BINS := \
-	examples/config_swap \
-	examples/hazard_list \
-	examples/bulk_reclaim \
-	examples/offline_io
+EXAMPLE_NAMES := \
+	config_swap \
+	hazard_list \
+	bulk_reclaim \
+	offline_io
 
-.PHONY: examples run-examples
+EXAMPLE_BINS := $(addprefix $(BUILD_DIR)/examples/,$(addsuffix $(EXE_EXT),$(EXAMPLE_NAMES)))
+
+$(BUILD_DIR)/examples: | $(BUILD_DIR)
+	$(MKDIR) $@
+
+$(BUILD_DIR)/examples/%$(EXE_EXT): $(MKFILE_DIR)/examples/%.c $(MKFILE_DIR)/xrcu.h $(LIB) | $(BUILD_DIR)/examples
+ifneq ($(IS_CLANG_CL),)
+	$(CC) $(CFLAGS) /I$(MKFILE_DIR) $< $(LIB_IMPLIB) /Fe$@ /link $(LDFLAGS)
+else
+	$(CC) $(CFLAGS) -I$(MKFILE_DIR) $< -o $@ $(LDFLAGS) -L$(BUILD_DIR) -Wl,-rpath,$(BUILD_DIR) -lxrcu
+endif
+
+examples: $(EXAMPLE_BINS)
 
 run-examples: examples
-	@set -e;for i in $(EXAMPLE_BINS); do $(BUILD_DIR)/$$i;done
-
-examples: $(BUILD_DIR)/examples $(EXAMPLE_BINS)
-
-$(BUILD_DIR)/examples: $(BUILD_DIR) 
-	$(MKDIR) $(BUILD_DIR)/examples
-
-examples/%: examples/%.c xrcu.c xrcu.h
-	$(CC) $(CFLAGS) -I. $< xrcu.c -o $(BUILD_DIR)/$@ $(LDFLAGS)
+ifneq ($(IS_CLANG_CL),)
+	@set -e; cp $(LIB) $(BUILD_DIR)/examples/; for i in $(EXAMPLE_BINS); do "$$i"; done
+else
+	@set -e; for i in $(EXAMPLE_BINS); do "$$i"; done
+endif
 
 clean:
 	rm -rf "$(BUILD_DIR)" "$(MKFILE_DIR)/tags"

@@ -9,12 +9,14 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   build-and-test:
     name: ${{ matrix.arch }} / ${{ matrix.cc }}
     runs-on: ${{ matrix.os }}
-    env:
-      GIT_DEFAULT_HASH: sha256
+
     strategy:
       fail-fast: false
       matrix:
@@ -23,22 +25,21 @@ jobs:
             arch: x86_64
             cc: gcc
             cxx: g++
-            llvm_ver: 23
+
           - os: ubuntu-24.04
             arch: x86_64
-            cc: clang
-            cxx: clang++
-            llvm_ver: 23
+            cc: clang-23
+            cxx: clang++-23
+
           - os: ubuntu-24.04-arm
             arch: arm64
             cc: gcc
             cxx: g++
-            llvm_ver: 23
+
           - os: ubuntu-24.04-arm
             arch: arm64
-            cc: clang
-            cxx: clang++
-            llvm_ver: 23
+            cc: clang-23
+            cxx: clang++-23
 
     steps:
       - uses: actions/checkout@v7
@@ -47,31 +48,95 @@ jobs:
         with:
           make-default: true
 
-      - name: Install build tools and upstream LLVM
+      - name: Install LLVM 23
+        if: matrix.cc == 'clang-23'
         run: |
+          set -euxo pipefail
+
+          sudo install -d -m 0755 /usr/share/keyrings
+
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo gpg --dearmor --yes \
+                -o /usr/share/keyrings/apt-llvm-org.gpg
+
+          echo "deb [signed-by=/usr/share/keyrings/apt-llvm-org.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-23.list
+
           sudo apt-get update
-          sudo apt-get install -y build-essential wget lsb-release software-properties-common gnupg
-          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
-          chmod +x /tmp/llvm.sh
-          sudo /tmp/llvm.sh ${{ matrix.llvm_ver }} all
+          sudo apt-get install -y --no-install-recommends \
+            clang-23 \
+            libclang-rt-23-dev
 
       - name: Build library, tests, and examples
         run: |
-          make CC=${{ matrix.cc }} CXX=${{ matrix.cxx }} build gtest examples
+          make -j"$(nproc)" \
+            CC=${{ matrix.cc }} \
+            CXX=${{ matrix.cxx }} \
+            build gtest examples
 
       - name: Run unit tests
         run: |
-          make CC=${{ matrix.cc }} CXX=${{ matrix.cxx }} test
+          make CC=${{ matrix.cc }} \
+            CXX=${{ matrix.cxx }} test
 
       - name: Run examples
         run: |
-          make CC=${{ matrix.cc }} CXX=${{ matrix.cxx }} run-examples
+          make CC=${{ matrix.cc }} \
+            CXX=${{ matrix.cxx }} run-examples
+
+  windows-clang-cl:
+    name: Windows / clang-cl / DLL
+    runs-on: windows-2022
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Initialize Windows SDK environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install LLVM 23 and GNU Make
+        shell: pwsh
+        run: |
+          choco install llvm --version=23.1.0 --yes --no-progress
+          choco install make --yes --no-progress
+          Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\LLVM\bin"
+
+      - name: Verify toolchain
+        shell: bash
+        run: |
+          clang-cl --version
+          llvm-readobj --version
+          make --version
+
+      - name: Build DLL, tests, and examples
+        shell: bash
+        run: |
+          make -j2 \
+            CC=clang-cl CXX=clang-cl \
+            build gtest examples
+
+      - name: Verify DLL artifacts
+        shell: bash
+        run: |
+          test -f build/libxrcu.dll
+          test -f build/libxrcu.lib
+
+      - name: Run unit tests
+        shell: bash
+        run: |
+          make CC=clang-cl CXX=clang-cl test
+
+      - name: Run examples
+        shell: bash
+        run: |
+          make CC=clang-cl CXX=clang-cl run-examples
 
   fuzz-tsan:
-    name: Fuzz (Standalone + LibFuzzer/TSan)
+    name: Fuzz / LibFuzzer / TSan
     runs-on: ubuntu-24.04
-    env:
-      GIT_DEFAULT_HASH: sha256
+
     steps:
       - uses: actions/checkout@v7
 
@@ -79,69 +144,111 @@ jobs:
         with:
           make-default: true
 
-      - name: Install build tools and upstream Clang/LLVM
+      - name: Install LLVM 23 and sanitizer runtimes
         run: |
+          set -euxo pipefail
+
+          sudo install -d -m 0755 /usr/share/keyrings
+
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo gpg --dearmor --yes \
+                -o /usr/share/keyrings/apt-llvm-org.gpg
+
+          echo "deb [signed-by=/usr/share/keyrings/apt-llvm-org.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-23.list
+
           sudo apt-get update
-          sudo apt-get install -y build-essential wget lsb-release software-properties-common gnupg
-          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
-          chmod +x /tmp/llvm.sh
-          sudo /tmp/llvm.sh 23 all
+          sudo apt-get install -y --no-install-recommends \
+            clang-23 \
+            libclang-rt-23-dev
 
       - name: Build fuzzers
-        run: make CC=clang CXX=clang++ gfuzz
-
-      - name: Run fuzzers (short CI budget)
         run: |
-          set -e
+          make -j"$(nproc)" \
+            CC=clang-23 CXX=clang++-23 \
+            FUZZ_CC=clang-23 FUZZ_CXX=clang++-23 \
+            gfuzz
+
+      - name: Run standalone fuzzers
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          ran=0
           for bin in build/fuzz_*; do
             case "$bin" in
               *.o|*_lf) continue ;;
             esac
+            [[ -x "$bin" ]] || continue
+            ran=$((ran + 1))
             "$bin" 50000
           done
+          [[ "$ran" -gt 0 ]]
+
+      - name: Run LibFuzzer with TSan
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+
+          ran=0
           for bin in build/*_lf; do
-            [ -x "$bin" ] || continue
-            mkdir -p "build/corpus/$(basename "$bin")"
+            [[ -x "$bin" ]] || continue
+            ran=$((ran + 1))
+
+            name="$(basename "$bin")"
+            corpus="build/corpus/$name"
+            mkdir -p "$corpus"
+
             TSAN_OPTIONS="halt_on_error=1:second_deadlock_stack=1" \
-              "$bin" "build/corpus/$(basename "$bin")" \
+              "$bin" "$corpus" \
               -max_total_time=20 \
-              -artifact_prefix="build/corpus/$(basename "$bin")/"
+              -artifact_prefix="$corpus/"
           done
+          [[ "$ran" -gt 0 ]]
 
   lean-verify:
     name: Lean 4 Formal Verification
     runs-on: ubuntu-24.04
-    env:
-      GIT_DEFAULT_HASH: sha256
+
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Lean 4 (elan)
+      - name: Install Lean 4
         run: |
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
             | sh -s -- -y --default-toolchain stable
+
           echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
       - name: Verify proofs
         run: make lean4-xrcu-prover
 
   fmt-check:
-    name: Format Check
+    name: Format Check / clang-format-23
     runs-on: ubuntu-24.04
-    env:
-      GIT_DEFAULT_HASH: sha256
+
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install latest upstream clang-format
+      - name: Install clang-format 23
         run: |
+          set -euxo pipefail
+
+          sudo install -d -m 0755 /usr/share/keyrings
+
+          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
+            | sudo gpg --dearmor --yes \
+                -o /usr/share/keyrings/apt-llvm-org.gpg
+
+          echo "deb [signed-by=/usr/share/keyrings/apt-llvm-org.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm-23.list
+
           sudo apt-get update
-          sudo apt-get install -y wget lsb-release software-properties-common gnupg
-          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
-          chmod +x /tmp/llvm.sh
-          sudo /tmp/llvm.sh 23 all
-          sudo ln -sf /usr/bin/clang-format-23 /usr/local/bin/clang-format
-          clang-format --version
+          sudo apt-get install -y --no-install-recommends clang-format-23
 
       - name: Check formatting
-        run: make fmt-check
+        run: |
+          clang-format-23 --version
+          make fmt-check CLANG_FORMAT=clang-format-23

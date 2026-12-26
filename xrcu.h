@@ -26,15 +26,24 @@
 #    define XRCU_H
 #    include <stddef.h>
 #    include <stdint.h>
-
+#
 #    if !defined(__has_attribute)
 #        define __has_attribute(x) 0
 #    endif /*& !defined(__has_attribute) */
-#    if __has_attribute(visibility)
+#
+#    if defined(_MSC_VER)
+#        if defined(XRCU_BUILD)
+#            define XRCU_API __declspec(dllexport)
+#        else
+#            define XRCU_API __declspec(dllimport)
+#        endif                        /*& defined(XRCU_BUILD) */
+#    elif __has_attribute(visibility) /*& defined(_MSC_VER) */
 #        define XRCU_API __attribute__((visibility("default")))
 #    else
 #        define XRCU_API
 #    endif /*& __has_attribute(visibility) */
+#
+#
 #    if __has_attribute(warn_unused_result)
 #        define XRCU_CHECK __attribute__((warn_unused_result))
 #    else
@@ -44,17 +53,11 @@
 
 #    if defined(__cplusplus)
 #        include <atomic>
-
-using std::atomic_load_explicit;
-using std::atomic_signal_fence;
-using std::atomic_store_explicit;
-using std::memory_order_acq_rel;
-using std::memory_order_acquire;
-using std::memory_order_release;
-
+#        define XRCU_ATOMIC_NS_ ::std::
 extern "C" {
 #    else
 #        include <stdatomic.h>
+#        define XRCU_ATOMIC_NS_
 #    endif /*& defined(__cplusplus) */
 
 typedef struct xrcu xrcu_t;
@@ -83,11 +86,22 @@ XRCU_API XRCU_CHECK int xrcu_pin(xrcu_t* rcu, uint32_t slot, void* ptr);
 XRCU_API void xrcu_unpin(xrcu_t* rcu, uint32_t slot);
 XRCU_API uint64_t xrcu_reclaimed(xrcu_t const* rcu);
 
-#    define xrcu_read_lock(rcu)   atomic_signal_fence(memory_order_acq_rel)
-#    define xrcu_read_unlock(rcu) atomic_signal_fence(memory_order_acq_rel)
+#    define xrcu_read_lock(rcu)                                                \
+        ((void) (rcu), XRCU_ATOMIC_NS_ atomic_signal_fence(                    \
+                           XRCU_ATOMIC_NS_ memory_order_acq_rel                \
+                       ))
+#    define xrcu_read_unlock(rcu)                                              \
+        ((void) (rcu), XRCU_ATOMIC_NS_ atomic_signal_fence(                    \
+                           XRCU_ATOMIC_NS_ memory_order_acq_rel                \
+                       ))
 #    define xrcu_assign_ptr(dst, val)                                          \
-        atomic_store_explicit((dst), (val), memory_order_release)
-#    define xrcu_deref(src) atomic_load_explicit((src), memory_order_acquire)
+        XRCU_ATOMIC_NS_ atomic_store_explicit(                                 \
+            (dst), (val), XRCU_ATOMIC_NS_ memory_order_release                 \
+        )
+#    define xrcu_deref(src)                                                    \
+        XRCU_ATOMIC_NS_ atomic_load_explicit(                                  \
+            (src), XRCU_ATOMIC_NS_ memory_order_acquire                        \
+        )
 
 #    if defined(__cplusplus)
 }

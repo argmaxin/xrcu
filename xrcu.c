@@ -35,6 +35,14 @@
 #include <string.h>
 #include <threads.h>
 
+#undef XRCU_API
+
+#if defined(_MSC_VER)
+#    define XRCU_API __declspec(dllexport)
+#else
+#    define XRCU_API
+#endif /*& defined(_MSC_VER) */
+
 #if defined(_MSC_VER) && !defined(__clang__)
 #    error "xrcu: MSVC can screw off, use clang-cl or use mingw/cygwin!"
 #endif /*& defined(_MSC_VER) && !defined(__clang__) */
@@ -1780,7 +1788,7 @@ leaffree(struct leaf* l)
     xfree(r, l, roundupcl(sizeof(*l)));
 }
 
-xrcu_t*
+XRCU_API xrcu_t*
 xrcu_create(uint32_t nmon, xrcu_alloc_t const* al)
 {
     static xrcu_alloc_t const heap = {heapalloc, heapfree, NULL};
@@ -1855,7 +1863,7 @@ errfreercu:
     return NULL;
 }
 
-void
+XRCU_API void
 xrcu_destroy(xrcu_t* r)
 {
     if (!r) {
@@ -1911,7 +1919,7 @@ xrcu_destroy(xrcu_t* r)
     r->al.free(r, roundupcl(sizeof(*r)), r->al.ctx);
 }
 
-int
+XRCU_API int
 xrcu_register(xrcu_t* r)
 {
     if (unlikely(!r)) {
@@ -1923,7 +1931,7 @@ xrcu_register(xrcu_t* r)
     return rdregister(r, pickleaf(r), false) ? 0 : -1;
 }
 
-void
+XRCU_API void
 xrcu_unregister(xrcu_t* r)
 {
     if (unlikely(!r)) {
@@ -1937,7 +1945,7 @@ xrcu_unregister(xrcu_t* r)
     teardown(rd);
 }
 
-void
+XRCU_API void
 xrcu_qs(xrcu_t* r)
 {
     if (unlikely(!r)) {
@@ -1960,7 +1968,7 @@ xrcu_qs(xrcu_t* r)
     }
 }
 
-void
+XRCU_API void
 xrcu_offline(xrcu_t* r)
 {
     if (unlikely(!r)) {
@@ -1981,7 +1989,7 @@ xrcu_offline(xrcu_t* r)
     }
 }
 
-void
+XRCU_API void
 xrcu_online(xrcu_t* r)
 {
     if (unlikely(!r)) {
@@ -1995,7 +2003,7 @@ xrcu_online(xrcu_t* r)
     sigfence();
 }
 
-void
+XRCU_API void
 xrcu_flush(xrcu_t* r)
 {
     if (unlikely(!r)) {
@@ -2007,19 +2015,19 @@ xrcu_flush(xrcu_t* r)
     }
 }
 
-int
+XRCU_API int
 xrcu_retire(xrcu_t* r, void* ptr, xrcu_reclaim_fn fn)
 {
     return retire(r, ptr, (void*) (uintptr_t) fn, 0);
 }
 
-int
+XRCU_API int
 xrcu_retire_bulk(xrcu_t* r, void* ptr, xrcu_bulk_reclaim_fn fn)
 {
     return retire(r, ptr, (void*) (uintptr_t) fn, 1);
 }
 
-int
+XRCU_API int
 xrcu_pin(xrcu_t* r, uint32_t slot, void* ptr)
 {
     if (unlikely(!r)) {
@@ -2046,7 +2054,7 @@ xrcu_pin(xrcu_t* r, uint32_t slot, void* ptr)
     return 0;
 }
 
-void
+XRCU_API void
 xrcu_unpin(xrcu_t* r, uint32_t slot)
 {
     if (unlikely(!r)) {
@@ -2063,7 +2071,7 @@ xrcu_unpin(xrcu_t* r, uint32_t slot)
     }
 }
 
-uint64_t
+XRCU_API uint64_t
 xrcu_reclaimed(xrcu_t const* r)
 {
     if (unlikely(!r)) {
