@@ -5,29 +5,31 @@ MKDIR			?= mkdir -p
 INSTALL         ?= install
 CCLD 			?= mold
 LIB_EXT			?= so
+STRIP			?= strip
+ARCH_FLAG		?= native
 
-OPTFLAGS 	= -O2 \
-			-march=native 
+OPTFLAGS 	?= -O2 \
+			-march=$(ARCH_FLAG)
 
-DIAGFLAGS 	= -Wall \
+DIAGFLAGS 	?= -Wall \
 			-Wextra \
 			-Wpedantic \
 			-Wshadow \
 			-Wformat=2 \
 			-Werror=odr
 
-FEATFLAGS 	= -fstack-protector-strong \
+FEATFLAGS 	?= -fstack-protector-strong \
 			-ftree-vectorize \
 			-fuse-ld=$(CCLD)
 
-LDFLAGS 	= -Wl,-O1 \
+LDFLAGS 	?= -Wl,-O1 \
 			-Wl,--as-needed \
 			-Wl,-z,pack-relative-relocs \
 			-Wl,-z,now,-z,relro \
 			-Wl,--no-as-needed \
 			-Wl,--as-needed 
 
-CFLAGS 		= -std=c11 \
+CFLAGS 		?= -std=c11 \
 			-MMD \
 			-MP \
 			-pthread \
@@ -36,7 +38,7 @@ CFLAGS 		= -std=c11 \
 			$(FEATFLAGS) \
 			$(BFLAGS)
 
-CXXFLAGS 	= -std=c++20 \
+CXXFLAGS 	?= -std=c++20 \
 			$(OPTFLAGS) \
 			$(DIAFLAGS) \
 			$(FEATFLAGS) \

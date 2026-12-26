@@ -23,7 +23,7 @@ LIB := $(BUILD_DIR)/libxrcu.$(LIB_EXT)
 
 $(LIB): $(MKFILE_DIR)/xrcu.c $(MKFILE_DIR)/xrcu.h | $(BUILD_DIR)
 	$(CC) -shared -pthread -fvisibility=hidden -fPIC $(CFLAGS) $< -o $@ $(LDFLAGS)
-	strip --strip-unneeded $@
+	$(STRIP) --strip-unneeded $@
 
 build: $(LIB)
 
@@ -58,13 +58,28 @@ include tests/config.mk
 
 TST_OBJECTS := $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(TST_SOURCES)))
 TEST := $(BUILD_DIR)/test
+STATIC ?= 0
+
+ifeq ($(STATIC),1)
+	STATIC_CC_OBJ :=  $(BUILD_DIR)/lib_xrcu.o
+	STATIC_CC_CMD := $(CC)  -o  $(STATIC_CC_OBJ) \
+		-c $(MKFILE_DIR)/xrcu.c $(CFLAGS)
+	SHARED_CC_LIB :=
+else
+	STATIC_CC_CMD :=
+	STATIC_CC_OBJ :=
+	SHARED_CC_LIB := -Wl,-rpath,$(BUILD_DIR) -lxrcu 
+endif
 
 $(BUILD_DIR)/%.cxx.o: $(MKFILE_DIR)/tests/%.cxx | $(BUILD_DIR)
 	$(CXX) -c $< -o $@ $(CXXFLAGS) $(TST_FLAGS) -I$(MKFILE_DIR)
 
-$(TEST): $(TST_OBJECTS) $(LIB)
-	$(CXX) -o $@ $(TST_OBJECTS) $(CXXFLAGS) $(TST_FLAGS) $(LDFLAGS) \
-		-L$(BUILD_DIR) -Wl,-rpath,$(BUILD_DIR) -lxrcu
+$(STATIC_CC_OBJ):
+	$(STATIC_CC_CMD)
+
+$(TEST): $(TST_OBJECTS) $(STATIC_CC_OBJ) $(LIB)
+	$(CXX) -o $@  $(STATIC_CC_OBJ) $(TST_OBJECTS) $(CXXFLAGS) $(TST_FLAGS) $(LDFLAGS) \
+		-L$(BUILD_DIR) $(SHARED_CC_LIB)
 
 gtest: tests/config.mk $(TEST)
 
@@ -79,9 +94,9 @@ BENCH := $(BUILD_DIR)/bench
 $(BUILD_DIR)/%.cxx.o: $(MKFILE_DIR)/bench/%.cxx | $(BUILD_DIR)
 	$(CXX) -c $< -o $@ $(CXXFLAGS) $(BENCH_FLAGS) -I$(MKFILE_DIR)
 
-$(BENCH): $(BENCH_OBJECTS) $(LIB)
-	$(CXX) -o $@ $(BENCH_OBJECTS) $(CXXFLAGS) $(BENCH_FLAGS) $(LDFLAGS) \
-		-L$(BUILD_DIR) -Wl,-rpath,$(BUILD_DIR) -lxrcu $(BENCH_LDFLAGS)
+$(BENCH): $(BENCH_OBJECTS) $(LIB) $(STATIC_CC_OBJ)
+	$(CXX) -o $@ $(BENCH_OBJECTS) $(STATIC_CC_OBJ) $(CXXFLAGS) $(BENCH_FLAGS) $(LDFLAGS) \
+		-L$(BUILD_DIR) $(SHARED_CC_LIB) $(BENCH_LDFLAGS) $(BENCH_FLAGS_EXTRA)
 
 gbench: bench/config.mk $(BENCH)
 

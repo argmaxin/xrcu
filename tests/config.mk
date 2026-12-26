@@ -1,5 +1,5 @@
 
-TST_FLAGS := -fsanitize=address,undefined
+TST_FLAGS ?= -fsanitize=address,undefined
 TST_SOURCES := main.cxx \
 	test_hazard.cxx \
 	test_lifecycle.cxx \

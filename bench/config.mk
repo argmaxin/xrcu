@@ -1,8 +1,17 @@
-URCU_CFLAGS   ?= $(shell pkg-config --cflags liburcu liburcu-qsbr liburcu-bp 2>/dev/null) -I/usr/include/urcu
-BENCH_LDFLAGS  ?= $(shell pkg-config --libs liburcu liburcu-qsbr liburcu-bp 2>/dev/null) -lurcu-mb
-URCU_HAVE_DEF ?= $(if $(strip $(shell pkg-config --exists liburcu 2>/dev/null && echo yes)),-DXRCU_HAVE_LIBURCU,)
+BENCH_NO_LIBURCU ?= 0
 
-BENCH_FLAGS   := -O3 -pthread -I$(MKFILE_DIR)bench/ $(URCU_CFLAGS) $(URCU_HAVE_DEF)
+ifneq ($(BENCH_NO_LIBURCU),1)
+    URCU_CFLAGS   ?= $(shell pkg-config --cflags liburcu liburcu-qsbr liburcu-bp 2>/dev/null) -I/usr/include/urcu
+    BENCH_LDFLAGS ?= $(shell pkg-config --libs liburcu liburcu-qsbr liburcu-bp 2>/dev/null) -lurcu-mb
+    URCU_HAVE_DEF ?= $(if $(strip $(shell pkg-config --exists liburcu 2>/dev/null && echo yes)),-DXRCU_HAVE_LIBURCU,)
+else
+    URCU_CFLAGS   ?=
+    BENCH_LDFLAGS ?=
+    URCU_HAVE_DEF ?=
+endif
+
+BENCH_FLAGS   := -O3 -pthread -I$(MKFILE_DIR)/bench/ $(URCU_CFLAGS) $(URCU_HAVE_DEF)
+BENCH_FLAGS_EXTRA ?=
 BENCH_SOURCES := bench_main.cxx \
 	bench_retire.cxx \
 	bench_read_qs.cxx \
