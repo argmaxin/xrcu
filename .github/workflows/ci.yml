@@ -13,6 +13,8 @@ jobs:
   build-and-test:
     name: ${{ matrix.arch }} / ${{ matrix.cc }}
     runs-on: ${{ matrix.os }}
+    env:
+      GIT_DEFAULT_HASH: sha256
     strategy:
       fail-fast: false
       matrix:
@@ -35,7 +37,7 @@ jobs:
             cxx: clang++
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install toolchain
         run: |
@@ -57,8 +59,10 @@ jobs:
   fuzz-tsan:
     name: Fuzz (Standalone + LibFuzzer/TSan)
     runs-on: ubuntu-24.04
+    env:
+      GIT_DEFAULT_HASH: sha256
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Clang
         run: |
@@ -89,8 +93,10 @@ jobs:
   lean-verify:
     name: Lean 4 Formal Verification
     runs-on: ubuntu-24.04
+    env:
+      GIT_DEFAULT_HASH: sha256
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install Lean 4 (elan)
         run: |
@@ -104,8 +110,10 @@ jobs:
   fmt-check:
     name: Format Check
     runs-on: ubuntu-24.04
+    env:
+      GIT_DEFAULT_HASH: sha256
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install clang-format
         run: |
