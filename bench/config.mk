@@ -1,0 +1,14 @@
+URCU_CFLAGS   ?= $(shell pkg-config --cflags liburcu liburcu-qsbr liburcu-bp 2>/dev/null) -I/usr/include/urcu
+BENCH_LDFLAGS  ?= $(shell pkg-config --libs liburcu liburcu-qsbr liburcu-bp 2>/dev/null) -lurcu-mb
+URCU_HAVE_DEF ?= $(if $(strip $(shell pkg-config --exists liburcu 2>/dev/null && echo yes)),-DXRCU_HAVE_LIBURCU,)
+
+BENCH_FLAGS   := -O3 -pthread -I$(MKFILE_DIR)bench/ $(URCU_CFLAGS) $(URCU_HAVE_DEF)
+BENCH_SOURCES := bench_main.cxx \
+	bench_retire.cxx \
+	bench_read_qs.cxx \
+	bench_workloads.cxx \
+	bench_soak.cxx \
+	bench_urcu_memb.cxx \
+	bench_urcu_qsbr.cxx \
+	bench_xrcu.cxx \
+	bench_urcu_bp.cxx
