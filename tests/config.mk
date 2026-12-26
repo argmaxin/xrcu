@@ -1,4 +1,4 @@
-ifneq ($(IS_CLANG_CL),)
+ifneq ($(IS_CLANG_CL)$(IS_MINGW),)
 TST_FLAGS ?=
 else
 TST_FLAGS ?= -fsanitize=address,undefined
