@@ -51,9 +51,8 @@
 #    if !defined(WIN32_LEAN_AND_MEAN)
 #        define WIN32_LEAN_AND_MEAN
 #    endif /*& !defined(WIN32_LEAN_AND_MEAN) */
-#    include <malloc.h>
-#    include <processthreadsapi.h>
-#    include <sysinfoapi.h>
+/* apparently windows doesn't like including sub-headers explicitly */
+#	 include <windows.h>
 #else
 #    include <sched.h>
 #    include <sys/syscall.h>
