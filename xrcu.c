@@ -80,14 +80,15 @@
     || !__has_attribute(noinline)                                              \
     || !__has_attribute(cold)                                                  \
     || defined(__STDC_NO_ATOMICS__)                                            \
-    || defined(__STDC_NO_THREADS__)
+    || (!defined(_WIN32) && defined(__STDC_NO_THREADS__))
 #    error "xrcu: unsupported compiler or C standard library features"
 #endif
 /*& !defined(__has_builtin) || !defined(__has_attribute) ||
  * !__has_builtin(__builtin_expect) || !__has_builtin(__builtin_ctzll) ||
  * !__has_builtin(__builtin_popcountll) || !__has_attribute(aligned) ||
  * !__has_attribute(noinline) || !__has_attribute(cold) ||
- * defined(__STDC_NO_ATOMICS__) || defined(__STDC_NO_THREADS__) */
+ * defined(__STDC_NO_ATOMICS__) ||(!defined(_WIN32) &&
+ * defined(__STDC_NO_THREADS__)) */
 
 /* its a pain to write these repeatedly
    typedef 'em */
