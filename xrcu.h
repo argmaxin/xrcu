@@ -27,19 +27,6 @@
 #    include <stddef.h>
 #    include <stdint.h>
 
-#    if defined(__cplusplus)
-#        include <atomic>
-using std::atomic_load_explicit;
-using std::atomic_signal_fence;
-using std::atomic_store_explicit;
-using std::memory_order_acq_rel;
-using std::memory_order_acquire;
-using std::memory_order_release;
-extern "C" {
-#    else
-#        include <stdatomic.h>
-#    endif /*& defined(__cplusplus) */
-
 #    if !defined(__has_attribute)
 #        define __has_attribute(x) 0
 #    endif /*& !defined(__has_attribute) */
@@ -53,6 +40,22 @@ extern "C" {
 #    else
 #        define XRCU_CHECK
 #    endif /*& __has_attribute(warn_unused_result) */
+
+
+#    if defined(__cplusplus)
+#        include <atomic>
+
+using std::atomic_load_explicit;
+using std::atomic_signal_fence;
+using std::atomic_store_explicit;
+using std::memory_order_acq_rel;
+using std::memory_order_acquire;
+using std::memory_order_release;
+
+extern "C" {
+#    else
+#        include <stdatomic.h>
+#    endif /*& defined(__cplusplus) */
 
 typedef struct xrcu xrcu_t;
 typedef void (*xrcu_reclaim_fn)(void* ptr);
