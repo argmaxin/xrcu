@@ -20,26 +20,26 @@ $(BUILD_DIR):
 
 builddir: | $(BUILD_DIR)
 
-LIB := $(BUILD_DIR)/libxrcu.$(LIB_EXT)
+XRCU_LIB := $(BUILD_DIR)/libxrcu.$(LIB_EXT)
 
 ifneq ($(IS_CLANG_CL),)
 LIB_IMPLIB := $(BUILD_DIR)/libxrcu.$(IMP_EXT)
 
-$(LIB): $(MKFILE_DIR)/xrcu.c $(MKFILE_DIR)/xrcu.h | $(BUILD_DIR)
+$(XRCU_LIB): $(MKFILE_DIR)/xrcu.c $(MKFILE_DIR)/xrcu.h | $(BUILD_DIR)
 	$(CC) $(CFLAGS) /DXRCU_BUILD /LD $< /Fe$@ /link /IMPLIB:$(LIB_IMPLIB) $(LDFLAGS)
 else
-$(LIB): $(MKFILE_DIR)/xrcu.c $(MKFILE_DIR)/xrcu.h | $(BUILD_DIR)
+$(XRCU_LIB): $(MKFILE_DIR)/xrcu.c $(MKFILE_DIR)/xrcu.h | $(BUILD_DIR)
 	$(CC) -shared -pthread -fvisibility=hidden -fPIC $(CFLAGS) $< -o $@ $(LDFLAGS)
 	$(STRIP) --strip-unneeded $@
 endif
 
-build: $(LIB)
+build: $(XRCU_LIB)
 
 install: build
 	$(MKDIR) "$(INSTALL_PREFIX)/$(INSTALL_INCDIR)"
 	$(MKDIR) "$(INSTALL_PREFIX)/$(INSTALL_LIBDIR)"
 	$(INSTALL_DATA) $(MKFILE_DIR)/xrcu.h "$(INSTALL_PREFIX)/$(INSTALL_INCDIR)/xrcu.h"
-	$(INSTALL_PROGRAM) $(LIB) "$(INSTALL_PREFIX)/$(INSTALL_LIBDIR)/libxrcu.$(LIB_EXT)"
+	$(INSTALL_PROGRAM) $(XRCU_LIB) "$(INSTALL_PREFIX)/$(INSTALL_LIBDIR)/libxrcu.$(LIB_EXT)"
 
 PPFIX := $(BUILD_DIR)/ppfix$(EXE_EXT)
 
@@ -100,7 +100,7 @@ endif
 $(STATIC_CC_OBJ): | $(BUILD_DIR)
 	$(STATIC_CC_CMD)
 
-$(TEST): $(TST_OBJECTS) $(STATIC_CC_OBJ) $(LIB)
+$(TEST): $(TST_OBJECTS) $(STATIC_CC_OBJ) $(XRCU_LIB)
 ifneq ($(IS_CLANG_CL),)
 	$(CXX) $(CXXFLAGS) $(TST_FLAGS) $(STATIC_CC_OBJ) $(TST_OBJECTS) $(SHARED_CC_LIB) /Fe$@ /link $(LDFLAGS)
 else
@@ -124,7 +124,7 @@ else
 	$(CXX) -c $< -o $@ $(CXXFLAGS) $(BENCH_FLAGS) -I$(MKFILE_DIR)
 endif
 
-$(BENCH): $(BENCH_OBJECTS) $(LIB) $(STATIC_CC_OBJ)
+$(BENCH): $(BENCH_OBJECTS) $(XRCU_LIB) $(STATIC_CC_OBJ)
 ifneq ($(IS_CLANG_CL),)
 	$(CXX) $(CXXFLAGS) $(BENCH_FLAGS) $(BENCH_OBJECTS) $(STATIC_CC_OBJ) $(SHARED_CC_LIB) /Fe$@ /link $(LDFLAGS) $(BENCH_LDFLAGS)
 else
@@ -149,7 +149,7 @@ $(BUILD_DIR)/%.cxx.o: $(MKFILE_DIR)/fuzz/%.cxx | $(BUILD_DIR)
 $(BUILD_DIR)/$(FUZZ_MAIN).o: $(MKFILE_DIR)/fuzz/$(FUZZ_MAIN) | $(BUILD_DIR)
 	$(CXX) -c $< -o $@ $(CXXFLAGS) $(FUZZ_FLAGS) -I$(MKFILE_DIR)
 
-$(BUILD_DIR)/%: $(BUILD_DIR)/%.cxx.o $(FUZZ_MAIN_OBJECT) $(LIB)
+$(BUILD_DIR)/%: $(BUILD_DIR)/%.cxx.o $(FUZZ_MAIN_OBJECT) $(XRCU_LIB)
 	$(CXX) -o $@ $^ $(CXXFLAGS) $(FUZZ_FLAGS) $(LDFLAGS) \
 		-L$(BUILD_DIR) -Wl,-rpath,$(BUILD_DIR) -lxrcu
 
@@ -207,7 +207,7 @@ EXAMPLE_BINS := $(addprefix $(BUILD_DIR)/examples/,$(addsuffix $(EXE_EXT),$(EXAM
 $(BUILD_DIR)/examples: | $(BUILD_DIR)
 	$(MKDIR) $@
 
-$(BUILD_DIR)/examples/%$(EXE_EXT): $(MKFILE_DIR)/examples/%.c $(MKFILE_DIR)/xrcu.h $(LIB) | $(BUILD_DIR)/examples
+$(BUILD_DIR)/examples/%$(EXE_EXT): $(MKFILE_DIR)/examples/%.c $(MKFILE_DIR)/xrcu.h $(XRCU_LIB) | $(BUILD_DIR)/examples
 ifneq ($(IS_CLANG_CL),)
 	$(CC) $(CFLAGS) /I$(MKFILE_DIR) $< $(LIB_IMPLIB) /Fe$@ /link $(LDFLAGS)
 else
@@ -218,7 +218,7 @@ examples: $(EXAMPLE_BINS)
 
 run-examples: examples
 ifneq ($(IS_CLANG_CL),)
-	@set -e; cp $(LIB) $(BUILD_DIR)/examples/; for i in $(EXAMPLE_BINS); do "$$i"; done
+	@set -e; cp $(XRCU_LIB) $(BUILD_DIR)/examples/; for i in $(EXAMPLE_BINS); do "$$i"; done
 else
 	@set -e; for i in $(EXAMPLE_BINS); do "$$i"; done
 endif
