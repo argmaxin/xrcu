@@ -5,7 +5,12 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <threads.h>
+
+#if !defined(__MINGW32__)
+#    include <threads.h>
+#else
+#    include "../c11_pthread_shim.h"
+#endif /*& !defined(__MINGW32__) */
 
 struct node
 {
