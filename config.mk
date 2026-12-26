@@ -6,12 +6,18 @@ CLANG_FORMAT    ?= clang-format
 LDCONFIG        ?= ldconfig
 MKDIR           ?= mkdir -p
 INSTALL         ?= install
-CCLD            ?= mold
 STRIP           ?= strip
 ARCH_FLAG       ?= native
 
 IS_CLANG_CL := $(findstring clang-cl,$(notdir $(CC)))
 IS_MINGW    := $(if $(IS_CLANG_CL),,$(findstring mingw,$(shell $(CC) -dumpmachine 2>/dev/null)))
+IS_FREEBSD  := $(if $(IS_CLANG_CL),,$(findstring freebsd,$(shell $(CC) -dumpmachine 2>/dev/null)))
+
+ifneq ($(IS_FREEBSD),)
+CCLD            ?= lld
+else
+CCLD            ?= mold
+endif
 
 ifneq ($(IS_CLANG_CL),)
 LIB_EXT         ?= dll
@@ -62,6 +68,10 @@ LDFLAGS         ?= -Wl,-O1 \
                    -Wl,-z,now,-z,relro \
                    -Wl,--no-as-needed \
                    -Wl,--as-needed
+
+ifneq ($(IS_FREEBSD),)
+LDFLAGS         += -lstdthreads
+endif
 endif
 
 OPTFLAGS        ?= -O2 \
