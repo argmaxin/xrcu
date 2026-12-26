@@ -147,5 +147,24 @@ lean4-xrcu-prover:
 
 init: gppfix build gtest gbench gfuzz
 
+EXAMPLE_BINS := \
+	examples/config_swap \
+	examples/hazard_list \
+	examples/bulk_reclaim \
+	examples/offline_io
+
+.PHONY: examples run-examples
+
+run-examples: examples
+	for i in $(EXAMPLE_BINS); do $(BUILD_DIR)/$$i;done
+
+examples: $(BUILD_DIR)/examples $(EXAMPLE_BINS)
+
+$(BUILD_DIR)/examples: $(BUILD_DIR) 
+	$(MKDIR) $(BUILD_DIR)/examples
+
+examples/%: examples/%.c xrcu.c xrcu.h
+	$(CC) $(CFLAGS) -I. $< xrcu.c -o $(BUILD_DIR)/$@ $(LDFLAGS)
+
 clean:
 	rm -rf "$(BUILD_DIR)" "$(MKFILE_DIR)/tags"
