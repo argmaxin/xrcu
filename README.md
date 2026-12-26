@@ -1,1 +1,88 @@
+# xRCU
 
+[![CI](https://git.argmax.in/xrcu/actions/workflows/ci.yml/badge.svg)](https://git.argmax.in/xrcu/actions/workflows/ci.yml)
+[![License: LGPL-2.1](https://img.shields.io/badge/License-LGPL--2.1--or--later-blue.svg)](LICENSE.md)
+[![C11](https://img.shields.io/badge/C-11-informational.svg)](xrcu.c)
+[![Lean 4](https://img.shields.io/badge/Verified-Lean%204-brightgreen.svg)](verify/xrcu.lean)
+
+## About
+
+xRCU is a C11 Read-Copy-Update library implementing Quiescent Hazard-Based Reclamation. It combines quiescent-state grace periods with hazard pointers and batched slab reclamation, backed by formal proofs in Lean 4.
+
+* Standard C11 atomics and threads without platform threading dependencies.
+* Quiescent-state tracking for fast read paths alongside hazard pointers for longer-lived references.
+* Multi-monitor background reclamation with batched retirement, custom allocator support, and backpressure.
+* Multiple instance support per process. 
+* Supports Linux, Windows, and FreeBSD. 
+
+## Usage
+
+## Usage
+
+```bash
+make build          # for only the library
+make all -j$(nproc) # optional, build everything
+make test fuzz bench run-examples # testing, fuzzing, benchmarking, run examples
+make lean4-xrcu-prover # formal verification
+```
+
+### Functions
+
+* Lifecycle: `xrcu_create`, `xrcu_destroy`
+* Registration: `xrcu_register`, `xrcu_unregister`
+* Quiescent states: `xrcu_qs`, `xrcu_offline`, `xrcu_online`, `xrcu_flush`
+* Retirement: `xrcu_retire`, `xrcu_retire_bulk`
+* Hazard pointers: `xrcu_pin`, `xrcu_unpin`
+* Accounting: `xrcu_reclaimed`
+
+### Example
+
+```c
+#include "xrcu.h"
+#include <stdlib.h>
+
+static void reclaim_obj(void* p)
+{
+    free(p);
+}
+
+int main(void)
+{
+    xrcu_t* r = xrcu_create(0, NULL);
+    xrcu_register(r);
+
+    void* p = malloc(64);
+    xrcu_pin(r, 0, p);
+    xrcu_qs(r);
+    xrcu_unpin(r, 0);
+
+    xrcu_retire(r, p, reclaim_obj);
+    xrcu_qs(r);
+
+    xrcu_unregister(r);
+    xrcu_destroy(r);
+    return 0;
+}
+```
+
+See `examples/` (`config_swap.c`, `hazard_list.c`, `bulk_reclaim.c`, `offline_io.c`).
+
+## Portability & Limitations
+
+* Compilers: Clang or GCC with C11 `<stdatomic.h>`, `<threads.h>`, and GNU builtins (`__builtin_expect`, `__builtin_ctzll`, `__builtin_popcountll`). MSVC `cl.exe` is rejected; use Clang/GCC with MinGW/Cygwin or `clang-cl` on Windows.
+* OS support: Linux (v4.14+)  FreeBSD (v14.1+) (`membarrier`), and Windows (`FlushProcessWriteBuffers`). Rest are unsupported.
+* Lean 4 proves the abstract protocol and ordering model rather than machine-checked C code refinement.
+* Primary testing has been on Linux x86-64 (UMA); ARM64, RV64GC/RVA23 or later, FreeBSD, Windows, and NUMA need broader real-hardware runs.
+
+## License
+
+Licensed under the **LGPL-2.1-or-later**. See [LICENSE.md](LICENSE.md) for details.
+
+## Contribution
+
+Contributions, bug reports, and platform test results (especially ARM64, RV64GC/RVA23 or later, FreeBSD, Windows, and NUMA) are welcome.
+
+Before opening a pull request:
+1. Run `make fmt` (or verify with `make fmt-check`).
+2. Ensure `make test`, `make run-examples`, and `make lean4-xrcu-prover` pass cleanly.
+3. For security, memory-safety, or concurrency soundness issues, please report privately as described in [SECURITY.md](SECURITY.md).
