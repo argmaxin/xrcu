@@ -7,12 +7,14 @@
 #include <stdlib.h>
 #include <threads.h>
 
-struct node {
+struct node
+{
     uint64_t val;
     _Atomic(struct node*) next;
 };
 
-struct ctx {
+struct ctx
+{
     xrcu_t* rcu;
     _Atomic(struct node*) head;
     _Atomic bool stop;
@@ -80,14 +82,16 @@ main(void)
         return 1;
     }
 
-    struct ctx c = { .rcu = r };
+    struct ctx c = {.rcu = r};
     atomic_init(&c.head, NULL);
     atomic_init(&c.stop, false);
 
     for (uint64_t i = 1; i <= 32; i++) {
         struct node* n = malloc(sizeof(*n));
         n->val = i;
-        atomic_init(&n->next, atomic_load_explicit(&c.head, memory_order_relaxed));
+        atomic_init(
+            &n->next, atomic_load_explicit(&c.head, memory_order_relaxed)
+        );
         atomic_store_explicit(&c.head, n, memory_order_release);
     }
 
@@ -101,7 +105,10 @@ main(void)
         struct node* old = atomic_load_explicit(&c.head, memory_order_relaxed);
         struct node* n = malloc(sizeof(*n));
         n->val = i;
-        atomic_init(&n->next, old ? atomic_load_explicit(&old->next, memory_order_relaxed) : NULL);
+        atomic_init(
+            &n->next,
+            old ? atomic_load_explicit(&old->next, memory_order_relaxed) : NULL
+        );
         atomic_store_explicit(&c.head, n, memory_order_release);
         if (old) {
             xrcu_retire(r, old, reclaim_node);
@@ -116,7 +123,8 @@ main(void)
 
     struct node* cur = atomic_load_explicit(&c.head, memory_order_relaxed);
     while (cur) {
-        struct node* next = atomic_load_explicit(&cur->next, memory_order_relaxed);
+        struct node* next =
+            atomic_load_explicit(&cur->next, memory_order_relaxed);
         xrcu_retire(r, cur, reclaim_node);
         cur = next;
     }

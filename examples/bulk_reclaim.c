@@ -42,8 +42,8 @@ main(void)
 {
     xrcu_alloc_t al = {
         .alloc = custom_alloc,
-        .free  = custom_free,
-        .ctx   = NULL,
+        .free = custom_free,
+        .ctx = NULL,
     };
 
     xrcu_t* r = xrcu_create(1, &al);
@@ -63,10 +63,13 @@ main(void)
     xrcu_unregister(r);
     xrcu_destroy(r);
 
-    printf("bulk_reclaim: items=%zu calls=%zu (avg %.1f/call), rcu_alloc=%zu bytes\n",
-           atomic_load(&g_bulk_items),
-           atomic_load(&g_bulk_calls),
-           (double) atomic_load(&g_bulk_items) / (double) atomic_load(&g_bulk_calls),
-           atomic_load(&g_alloc_bytes));
+    printf(
+        "bulk_reclaim: items=%zu calls=%zu (avg %.1f/call), rcu_alloc=%zu "
+        "bytes\n",
+        atomic_load(&g_bulk_items), atomic_load(&g_bulk_calls),
+        (double) atomic_load(&g_bulk_items)
+            / (double) atomic_load(&g_bulk_calls),
+        atomic_load(&g_alloc_bytes)
+    );
     return 0;
 }

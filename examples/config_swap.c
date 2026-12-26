@@ -7,12 +7,14 @@
 #include <stdlib.h>
 #include <threads.h>
 
-struct config {
+struct config
+{
     uint64_t version;
     uint32_t timeout_ms;
 };
 
-struct ctx {
+struct ctx
+{
     xrcu_t* rcu;
     _Atomic(struct config*) cfg;
     _Atomic bool stop;
@@ -35,7 +37,8 @@ reader_fn(void* arg)
     uint64_t reads = 0;
     uint64_t last_ver = 0;
     while (!atomic_load_explicit(&c->stop, memory_order_relaxed)) {
-        struct config* cur = atomic_load_explicit(&c->cfg, memory_order_acquire);
+        struct config* cur =
+            atomic_load_explicit(&c->cfg, memory_order_acquire);
         last_ver = cur->version;
         reads++;
         if ((reads & 63u) == 0) {
@@ -45,8 +48,10 @@ reader_fn(void* arg)
 
     xrcu_qs(c->rcu);
     xrcu_unregister(c->rcu);
-    printf("reader done: reads=%llu last_version=%llu\n",
-           (unsigned long long) reads, (unsigned long long) last_ver);
+    printf(
+        "reader done: reads=%llu last_version=%llu\n",
+        (unsigned long long) reads, (unsigned long long) last_ver
+    );
     return 0;
 }
 
@@ -59,9 +64,9 @@ main(void)
     }
 
     struct config* init = malloc(sizeof(*init));
-    *init = (struct config) { .version = 1, .timeout_ms = 100 };
+    *init = (struct config) {.version = 1, .timeout_ms = 100};
 
-    struct ctx c = { .rcu = r };
+    struct ctx c = {.rcu = r};
     atomic_init(&c.cfg, init);
     atomic_init(&c.stop, false);
 
@@ -72,8 +77,10 @@ main(void)
 
     for (uint64_t v = 2; v <= 500; v++) {
         struct config* next = malloc(sizeof(*next));
-        *next = (struct config) { .version = v, .timeout_ms = (uint32_t) (100 + v) };
-        struct config* old = atomic_exchange_explicit(&c.cfg, next, memory_order_acq_rel);
+        *next =
+            (struct config) {.version = v, .timeout_ms = (uint32_t) (100 + v)};
+        struct config* old =
+            atomic_exchange_explicit(&c.cfg, next, memory_order_acq_rel);
         xrcu_retire(r, old, reclaim_config);
         xrcu_qs(r);
     }
@@ -83,7 +90,8 @@ main(void)
         thrd_join(readers[i], NULL);
     }
 
-    struct config* final_cfg = atomic_load_explicit(&c.cfg, memory_order_relaxed);
+    struct config* final_cfg =
+        atomic_load_explicit(&c.cfg, memory_order_relaxed);
     xrcu_retire(r, final_cfg, reclaim_config);
     xrcu_unregister(r);
     xrcu_destroy(r);

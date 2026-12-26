@@ -8,7 +8,8 @@
 #include <threads.h>
 #include <time.h>
 
-struct ctx {
+struct ctx
+{
     xrcu_t* rcu;
     _Atomic bool stop;
 };
@@ -27,9 +28,15 @@ io_worker(void* arg)
         return 1;
     }
 
-    struct timespec pause = { .tv_sec = 0, .tv_nsec = 20 * 1000 * 1000 }; /* 20ms */
+    struct timespec pause = {
+        .tv_sec = 0,
+        .tv_nsec = 20 * 1000 * 1000
+    }; /* 20ms */
 
-    for (int i = 0; i < 5 && !atomic_load_explicit(&c->stop, memory_order_relaxed); i++) {
+    for (
+        int i = 0;
+        i < 5 && !atomic_load_explicit(&c->stop, memory_order_relaxed); i++
+    ) {
         /* Go offline before blocking I/O so grace periods do not wait on us. */
         xrcu_offline(c->rcu);
         thrd_sleep(&pause, NULL);
@@ -51,7 +58,7 @@ main(void)
         return 1;
     }
 
-    struct ctx c = { .rcu = r };
+    struct ctx c = {.rcu = r};
     atomic_init(&c.stop, false);
 
     thrd_t worker;
@@ -67,8 +74,10 @@ main(void)
     xrcu_flush(r);
     thrd_join(worker, NULL);
 
-    printf("offline_io: reclaimed before destroy=%llu\n",
-           (unsigned long long) xrcu_reclaimed(r));
+    printf(
+        "offline_io: reclaimed before destroy=%llu\n",
+        (unsigned long long) xrcu_reclaimed(r)
+    );
 
     xrcu_unregister(r);
     xrcu_destroy(r);
