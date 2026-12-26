@@ -23,26 +23,37 @@ jobs:
             arch: x86_64
             cc: gcc
             cxx: g++
+            llvm_ver: 23
           - os: ubuntu-24.04
             arch: x86_64
             cc: clang
             cxx: clang++
+            llvm_ver: 23
           - os: ubuntu-24.04-arm
             arch: arm64
             cc: gcc
             cxx: g++
+            llvm_ver: 23
           - os: ubuntu-24.04-arm
             arch: arm64
             cc: clang
             cxx: clang++
+            llvm_ver: 23
 
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install toolchain
+      - uses: rui314/setup-mold@v1
+        with:
+          make-default: true
+
+      - name: Install build tools and upstream LLVM
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential clang
+          sudo apt-get install -y build-essential wget lsb-release software-properties-common gnupg
+          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+          chmod +x /tmp/llvm.sh
+          sudo /tmp/llvm.sh ${{ matrix.llvm_ver }} all
 
       - name: Build library, tests, and examples
         run: |
@@ -64,10 +75,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install Clang
+      - uses: rui314/setup-mold@v1
+        with:
+          make-default: true
+
+      - name: Install build tools and upstream Clang/LLVM
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential clang
+          sudo apt-get install -y build-essential wget lsb-release software-properties-common gnupg
+          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+          chmod +x /tmp/llvm.sh
+          sudo /tmp/llvm.sh 23 all
 
       - name: Build fuzzers
         run: make CC=clang CXX=clang++ gfuzz
@@ -115,10 +133,13 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install clang-format
+      - name: Install upstream clang-format
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-format
+          sudo apt-get install -y wget lsb-release software-properties-common gnupg
+          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+          chmod +x /tmp/llvm.sh
+          sudo /tmp/llvm.sh 23 all
 
       - name: Check formatting
         run: make fmt-check
