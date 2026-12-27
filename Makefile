@@ -36,7 +36,7 @@ FILES := $(shell git -C $(MKFILE_DIR) ls-files '*.c' '*.h' '*.hpp' '*.cxx' '*.cp
 
 default: build
 
-all: build gtest gbench gfuzz gfmt
+all: build gtest gbench gfuzz examples
 
 $(BUILD_DIR):
 	$(MKDIR) $@

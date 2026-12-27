@@ -9,7 +9,7 @@
 
 xRCU is a C11 Read-Copy-Update library implementing Quiescent Hazard-Based Reclamation. It combines quiescent-state grace periods with hazard pointers and batched slab reclamation, backed by formal proofs in Lean 4.
 
-* Standard C11 atomics and threads without platform threading dependencies.
+* Standard C11 atomics and threads.
 * Quiescent-state tracking for fast read paths alongside hazard pointers for longer-lived references.
 * Multi-monitor background reclamation with batched retirement, custom allocator support, and backpressure.
 * Multiple instance support per process. 
@@ -18,10 +18,10 @@ xRCU is a C11 Read-Copy-Update library implementing Quiescent Hazard-Based Recla
 ## Usage
 
 ```bash
-make build          # for only the library
-make all -j$(nproc) # optional, build everything
-make test fuzz bench runexamples # testing, fuzzing, benchmarking, run examples
-make lean4-xrcu-prover # formal verification
+make build                          # for only the library
+make all                            # optional, build everything
+make test fuzz bench runexamples    # testing, fuzzing, benchmarking, run examples
+make lean4-xrcu-prover              # formal verification
 ```
 
 ### Functions
