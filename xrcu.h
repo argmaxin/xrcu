@@ -305,5 +305,5 @@ XRCU_API uint64_t xrcu_reclaimed(xrcu_t const* rcu);
 
 #    if defined(__cplusplus)
 }
-#    endif          /*& defined(__cplusplus) */
-#endif /*& !defined(XRCU_H) */
+#    endif /*& defined(__cplusplus) */
+#endif     /*& !defined(XRCU_H) */
