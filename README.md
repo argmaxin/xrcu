@@ -22,7 +22,7 @@ xRCU is a C11 Read-Copy-Update library implementing Quiescent Hazard-Based Recla
 ```bash
 make build          # for only the library
 make all -j$(nproc) # optional, build everything
-make test fuzz bench run-examples # testing, fuzzing, benchmarking, run examples
+make test fuzz bench runexamples # testing, fuzzing, benchmarking, run examples
 make lean4-xrcu-prover # formal verification
 ```
 
