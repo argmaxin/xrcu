@@ -63,7 +63,7 @@ jobs:
       - name: Run examples
         run: |
           make CC=${{ matrix.cc }} \
-            CXX=${{ matrix.cxx }} run-examples
+            CXX=${{ matrix.cxx }} runexamples
 
   windows-mingw:
     name: Windows / MinGW-w64 / GCC
@@ -105,7 +105,7 @@ jobs:
 
       - name: Run examples
         run: |
-          make CC=gcc CXX=g++ run-examples
+          make CC=gcc CXX=g++ runexamples
 
   windows-clang-cl:
     name: Windows / clang-cl / DLL
@@ -151,7 +151,7 @@ jobs:
       - name: Run examples
         shell: bash
         run: |
-          make CC=clang-cl CXX=clang-cl run-examples
+          make CC=clang-cl CXX=clang-cl runexamples
 
   fuzz-tsan:
     name: Fuzz / LibFuzzer / TSan
