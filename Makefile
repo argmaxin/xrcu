@@ -1,9 +1,32 @@
+#$
+#
+# SPDX-License-Identifier: LGPL-2.1-or-later
+#
+# xRCU: a Read-Copy-Update (RCU) implementation based on
+# Quiescent Hazard-Based Reclamation (QHBR).
+#
+# Copyright (C) 2027 Subhadip Roy Chowdhury <mail@argmax.in>
+#
+# This library is free software; you can redistribute it and/or modify it
+# under the terms of the GNU Lesser General Public License as published by the
+# Free Software Foundation; either version 2.1 of the License, or (at your
+# option) any later version.
+#
+# This library is distributed in the hope that it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+# FITNESS FOR A PARTICULAR PURPOSE. See the GNU Lesser General Public License
+# for more details.
+#
+# You should have received a copy of the GNU Lesser General Public License
+# along with this library; if not, write to the Free Software Foundation, Inc.,
+# 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
+
 include config.mk
 
-.PHONY: all build builddir fmt gppfix ppfix ctags fmt-check
-.PHONY: gfuzz-libfuzz gtest test gbench bench gfuzz default
-.PHONY: fuzz install init clean gfuzz-std lean4-xrcu-prover
-.PHONY: examples run-examples
+.PHONY: all build ppfix gppfix ctag fmt-check default
+.PHONY: gfuzz-libfuzzer gtest test gbench bench gfuzz 
+.PHONY: fuzz install init gfuzz-std lean4-xrcu-prover  
+.PHONY: examples runexamples ghdrfix hdrfix clean fmt
 
 MKFILE_PATH := $(abspath $(lastword $(MAKEFILE_LIST)))
 MKFILE_DIR  := $(patsubst %/,%,$(dir $(MKFILE_PATH)))
@@ -13,12 +36,10 @@ FILES := $(shell git -C $(MKFILE_DIR) ls-files '*.c' '*.h' '*.hpp' '*.cxx' '*.cp
 
 default: build
 
-all: build gtest gbench gfuzz
+all: build gtest gbench gfuzz gfmt
 
 $(BUILD_DIR):
 	$(MKDIR) $@
-
-builddir: | $(BUILD_DIR)
 
 XRCU_LIB := $(BUILD_DIR)/libxrcu.$(LIB_EXT)
 
@@ -48,6 +69,7 @@ install: build
 	$(INSTALL_PROGRAM) $(XRCU_LIB) "$(INSTALL_PREFIX)/$(INSTALL_LIBDIR)/libxrcu.$(LIB_EXT)"
 
 PPFIX := $(BUILD_DIR)/ppfix$(EXE_EXT)
+HDRFIX := $(BUILD_DIR)/hdrfix$(EXE_EXT)
 
 $(PPFIX): $(MKFILE_DIR)/util/ppfix.cxx | $(BUILD_DIR)
 ifneq ($(IS_CLANG_CL),)
@@ -56,20 +78,32 @@ else
 	$(CXX) -o $@ $< $(CXXFLAGS)
 endif
 
+$(HDRFIX): $(MKFILE_DIR)/util/hdrfix.cxx | $(BUILD_DIR)
+ifneq ($(IS_CLANG_CL),)
+	$(CXX) $(CXXFLAGS) $< /Fe$@
+else
+	$(CXX) -o $@ $< $(CXXFLAGS)
+endif
+
 gppfix: $(PPFIX)
 
+ghdrfix: $(HDRFIX)
+
 ppfix: $(PPFIX)
-	@for f in $(FILES); do \
+	for f in $(FILES); do \
 		$(PPFIX) -i "$$f"; \
 	done
 
-fmt: ppfix
+hdrfix: $(HDRFIX)
+	$(HDRFIX) $(MKFILE_DIR) > /dev/null
+
+fmt: hdrfix ppfix
 	$(CLANG_FORMAT) -i $(FILES)
 
 fmt-check:
 	$(CLANG_FORMAT) --dry-run --Werror $(FILES)
 
-ctags:
+ctag:
 	git -C $(MKFILE_DIR) ls-files | ctags -L -
 
 include tests/config.mk
@@ -173,13 +207,13 @@ $(BUILD_DIR)/%_lf: $(MKFILE_DIR)/fuzz/%.cxx $(BUILD_DIR)/xrcu_fuzz.o $(BUILD_DIR
 	$(FUZZ_CXX) $(FUZZ_LIBFUZZER_CXXFLAGS) -I$(MKFILE_DIR) \
 		$(BUILD_DIR)/thrd_tsan_shim.o $< $(BUILD_DIR)/xrcu_fuzz.o -o $@
 
-gfuzz-libfuzz:
+gfuzz-libfuzzer:
 	@if command -v $(FUZZ_CC) >/dev/null 2>&1 && \
 		command -v $(FUZZ_CXX) >/dev/null 2>&1; then \
 		$(MAKE) FUZZ_CC=$(FUZZ_CC) FUZZ_CXX=$(FUZZ_CXX) $(LIBFUZZER_BINS); \
 	fi
 
-gfuzz: gfuzz-std gfuzz-libfuzz
+gfuzz: gfuzz-std gfuzz-libfuzzer
 
 fuzz: builddir
 	@for t in $(FUZZ_TARGETS); do \
@@ -202,13 +236,9 @@ lean4-xrcu-prover:
 
 init: gppfix build gtest gbench gfuzz
 
-EXAMPLE_NAMES := \
-	config_swap \
-	hazard_list \
-	bulk_reclaim \
-	offline_io
+include examples/config.mk
 
-EXAMPLE_BINS := $(addprefix $(BUILD_DIR)/examples/,$(addsuffix $(EXE_EXT),$(EXAMPLE_NAMES)))
+EXAMPLE_BINS := $(addprefix $(BUILD_DIR)/,$(addsuffix $(EXE_EXT),$(EXAMPLE_BINS)))
 
 $(BUILD_DIR)/examples: | $(BUILD_DIR)
 	$(MKDIR) $@
@@ -224,7 +254,7 @@ endif
 
 examples: $(EXAMPLE_BINS)
 
-run-examples: examples
+runexamples: examples
 ifneq ($(IS_CLANG_CL)$(IS_MINGW),)
 	@set -e; cp $(XRCU_LIB) $(BUILD_DIR)/examples/; for i in $(EXAMPLE_BINS); do "$$i"; done
 else
