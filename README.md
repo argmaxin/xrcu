@@ -17,8 +17,6 @@ xRCU is a C11 Read-Copy-Update library implementing Quiescent Hazard-Based Recla
 
 ## Usage
 
-## Usage
-
 ```bash
 make build          # for only the library
 make all -j$(nproc) # optional, build everything
