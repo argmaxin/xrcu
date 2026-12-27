@@ -1,4 +1,4 @@
-# xRCU
+# [xRCU](https://git.argmax.in/xrcu)
 
 [![CI](https://git.argmax.in/xrcu/actions/workflows/ci.yml/badge.svg)](https://git.argmax.in/xrcu/actions/workflows/ci.yml)
 [![License: LGPL-2.1](https://img.shields.io/badge/License-LGPL--2.1--or--later-blue.svg)](LICENSE.md)
@@ -69,7 +69,7 @@ See `examples/` and documentation for more details.
 
 ## Documentation
 
-Refer to doxygen page [here](https://lab.argmax.in/xrcu) and `xrcu.h` for more details.
+Refer to doxygen page [here](https://xrcu.argmax.in/xrcu) and `xrcu.h` for more details.
 
 ## Portability & Limitations
 
