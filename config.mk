@@ -131,3 +131,5 @@ INSTALL_DATA    ?= $(INSTALL) -m 0644
 INSTALL_PREFIX  ?= /usr
 INSTALL_LIBDIR  ?= lib64
 INSTALL_INCDIR  ?= include
+
+DOXYGEN ?= doxygen

@@ -65,7 +65,11 @@ int main(void)
 }
 ```
 
-See `examples/` (`config_swap.c`, `hazard_list.c`, `bulk_reclaim.c`, `offline_io.c`).
+See `examples/` and documentation for more details.
+
+## Documentation
+
+Refer to doxygen page [here](https://lab.argmax.in/xrcu) and `xrcu.h` for more details.
 
 ## Portability & Limitations
 
@@ -77,15 +81,11 @@ See `examples/` (`config_swap.c`, `hazard_list.c`, `bulk_reclaim.c`, `offline_io
 * Tests in GitHub CI for Windows (Clang-cl + UCRT / GCC + MinGW) and Linux aarm64 have been done. 
 * FreeBSD and NUMA testing in particular is sparse/untested, though should work.
 
-## License
-
-Licensed under the **LGPL-2.1-or-later**. See [LICENSE.md](LICENSE.md) for details.
-
 ## Contribution
 
 Contributions, bug reports, and platform test results are welcome.
 
 Before opening a pull request:
 1. Run `make fmt` (or verify with `make fmt-check`).
-2. Ensure `make test`, `make run-examples`, and `make lean4-xrcu-prover` pass cleanly.
+2. Ensure `make test`, `make runexamples`, and `make lean4-xrcu-prover` pass cleanly.
 3. For security, memory-safety, or concurrency soundness issues, please report privately as described in [SECURITY.md](SECURITY.md).

@@ -261,5 +261,10 @@ else
 	@set -e; for i in $(EXAMPLE_BINS); do "$$i"; done
 endif
 
+# Docs get its own phony ;)
+.PHONY: docs
+docs: $(MKFILE_DIR)/Doxyfile $(MKFILE_DIR)/xrcu.h $(MKFILE_DIR)/README.md | $(BUILD_DIR)
+	$(DOXYGEN) $(MKFILE_DIR)/Doxyfile
+
 clean:
 	rm -rf "$(BUILD_DIR)" "$(MKFILE_DIR)/tags"
