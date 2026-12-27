@@ -22,7 +22,6 @@
  * 51 Franklin Street, Fifth Floor, Boston, MA 02110-1301 USA
  */
 
-// SPDX-License-Identifier: LGPL-2.1-or-later
 #include "xkv_internal.h"
 
 _Atomic uint64_t g_xkv_ver_recl;
