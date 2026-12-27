@@ -182,11 +182,15 @@ xkv_snapshot_begin(xkv_engine_t* eng, uint32_t reader_slot)
     if (!eng || reader_slot >= XKV_MAX_SNAPSHOTS) {
         return 0;
     }
-    uint64_t ts =
-        atomic_load_explicit(&eng->mvcc.commit_clock, memory_order_acquire);
+    xkv_mvcc_t* mv = &eng->mvcc;
+    mtx_lock(&mv->write_lock);
+
+    uint64_t ts = atomic_load_explicit(&mv->commit_clock, memory_order_relaxed);
     atomic_store_explicit(
-        &eng->mvcc.active_snapshots[reader_slot], ts, memory_order_release
+        &mv->active_snapshots[reader_slot], ts, memory_order_release
     );
+
+    mtx_unlock(&mv->write_lock);
     return ts;
 }
 
