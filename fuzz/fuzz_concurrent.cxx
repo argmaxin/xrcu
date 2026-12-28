@@ -194,9 +194,9 @@ LLVMFuzzerTestOneInput(uint8_t const* data, size_t size)
                         int rc = xrcu_pin(r, slot, p);
                         xrcu_read_unlock(r);
                         if (rc == 0 && !check_obj(p, slot, 3u)) {
-                        	xrcu_unpin(r, slot);
-							goto done;
-						}
+                            xrcu_unpin(r, slot);
+                            goto done;
+                        }
                         xrcu_unpin(r, slot);
                         break;
                     }
