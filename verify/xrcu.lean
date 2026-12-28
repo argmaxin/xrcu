@@ -28,6 +28,7 @@ Formal verification of xRCU (`xrcu.c`) in Lean 4:
 - `Xrcu.Weak`   : Reader/monitor and hazard-pointer ordering under weak memory
 - `Xrcu.Filter` : Bloom filter (`hzhash`) and binary search (`hzhas`) soundness
 - `Xrcu.Slab`   : Slab partition and callback conservation (`slabrun`)
+- `Xrcu.Slot`   : Slot reclamation invariants and safety
 -/
 
 namespace Xrcu
