@@ -813,6 +813,25 @@ theorem reclaim_reachable :
   have h9 := h8.step (.publish _ (first 0) rfl)
   exact ⟨_, h9, rfl, Nat.le_refl 1⟩
 
+/-- Progress (liveness): any untimed blocked monitor that is still pending
+    can transition to `.run` in at most two wakeup-delivery steps. -/
+theorem blocked_monitor_wakes {home : Fin r → Fin n} (hn : 1 ≤ n) {s : State n r}
+    (hr : Reachable home s) (k : Fin n) (hb : s.ph k = .blocked)
+    (ht : s.timed k = false) (hp : pending s k = true) :
+    ∃ s', Reachable home s' ∧ s'.ph k = .run := by
+  have inv := invariants hn hr
+  have hnot_run : s.ph k ≠ .run := fun e => Phase.noConfusion (hb.symm.trans e)
+  have hnot_arm : s.ph k ≠ .armed := fun e => Phase.noConfusion (hb.symm.trans e)
+  cases no_lost_wakeup hn hr k hb ht hp with
+  | inr hsig =>
+    refine ⟨_, hr.step (.deliver s k hsig hnot_arm), upd_eq _ _ _⟩
+  | inl hex =>
+    obtain ⟨m, htw⟩ := hex
+    have hr1 := hr.step (.wake s m k htw)
+    have hsig1 : (upd s.signal k (s.signal k || s.evSleep k)) k = true :=
+      (upd_eq _ _ _).trans (or_true_of (inv.2.1.armed k hnot_run))
+    refine ⟨_, hr1.step (.deliver _ k hsig1 hnot_arm), upd_eq _ _ _⟩
+
 end Quorum
 
 /-! ## 2. Hazard-Pointer Scanner Safety -/
@@ -912,112 +931,155 @@ theorem downward_move_missed :
   have r4 := r3.step (.scan _ (Nat.lt_succ_self 1))
   exact ⟨s0, _, rfl, ⟨1, Nat.lt_succ_self 1, rfl⟩, r4, rfl, rfl, rfl⟩
 
-/-- State for the distributed checked scanner with per-slot generation counters (`hzgen`). -/
+/-- State for the distributed checked scanner with per-reader generation counters (`rd->hzgen`),
+    reader `ready` bits (`g->ready`), and dynamic slot count (`segappend`). -/
 structure CState where
-  slot  : Nat → Bool
-  pos   : Nat
-  seen  : Bool
-  gen   : Nat → Nat
-  snap  : Nat → Nat
-  armed : Option Nat
+  n         : Nat
+  snapN     : Nat
+  slot      : Nat → Bool
+  pos       : Nat
+  seen      : Bool
+  gen       : Nat → Nat   -- indexed by reader id (`owner i`)
+  snap      : Nat → Nat   -- snapshot of each reader's `hzgen`
+  ready     : Nat → Bool  -- indexed by reader id (`g->ready`)
+  snapReady : Nat → Bool  -- snapshot of `g->ready` at `restart`
+  armed     : Option Nat
 
-inductive CStep (n : Nat) : CState → CState → Prop where
+inductive CStep (owner : Nat → Nat) : CState → CState → Prop where
   | restart (s : CState) :
-      CStep n s { s with pos := 0, seen := false, snap := s.gen }
-  | scan (s : CState) (h : s.pos < n) :
-      CStep n s { s with pos := s.pos + 1, seen := s.seen || s.slot s.pos }
+      CStep owner s { s with
+        pos := 0, seen := false, snap := s.gen, snapReady := s.ready, snapN := s.n }
+  | scan (s : CState) (h : s.pos < s.snapN) :
+      CStep owner s { s with pos := s.pos + 1, seen := s.seen || s.slot s.pos }
+  | grow (s : CState) (dn : Nat) :
+      CStep owner s { s with n := s.n + dn }
   | copy (s : CState) (i j : Nat) (idle : s.armed = none)
-      (hi : s.slot i = true) (hj : j < n) :
-      CStep n s { s with slot := upd s.slot j true }
+      (hi : s.slot i = true) (hj : j < s.n) (hr : s.ready (owner j) = true) :
+      CStep owner s { s with slot := upd s.slot j true }
   | announce (s : CState) (i : Nat) (bump : Bool) (idle : s.armed = none)
-      (hin : i < n)
-      (still : ∃ k, k ≠ i ∧ k < n ∧ s.slot k = true)
-      (quiet : bump = false → ∃ k, i < k ∧ k < n ∧ s.slot k = true) :
-      CStep n s { s with
+      (hin : i < s.n)
+      (still : ∃ k, k ≠ i ∧ k < s.n ∧ s.slot k = true ∧ s.ready (owner k) = true)
+      (quiet : bump = false →
+        ∃ k, i < k ∧ k < s.snapN ∧ s.slot k = true ∧ s.ready (owner k) = true) :
+      CStep owner s { s with
         armed := some i
-        gen   := if bump then upd s.gen i (s.gen i + 1) else s.gen }
+        gen   := if bump then upd s.gen (owner i) (s.gen (owner i) + 1) else s.gen }
   | remove (s : CState) (i : Nat) (h : s.armed = some i) :
-      CStep n s { s with slot := upd s.slot i false, armed := none }
+      CStep owner s { s with slot := upd s.slot i false, armed := none }
+  | clearAfterBump (s : CState) (i : Nat) (idle : s.armed = none)
+      (hbumped : s.snap (owner i) < s.gen (owner i))
+      (still : ∃ k, k ≠ i ∧ k < s.n ∧ s.slot k = true ∧ s.ready (owner k) = true) :
+      CStep owner s { s with slot := upd s.slot i false }
+  | reap (s : CState) (r : Nat) (idle : s.armed = none)
+      (still : ∃ k, owner k ≠ r ∧ k < s.n ∧ s.slot k = true ∧ s.ready (owner k) = true) :
+      CStep owner s { s with
+        ready := upd s.ready r false
+        slot  := fun k => if owner k = r then false else s.slot k }
 
-inductive CReach (n : Nat) (s0 : CState) : CState → Prop where
-  | refl : CReach n s0 s0
-  | step {s s'} : CReach n s0 s → CStep n s s' → CReach n s0 s'
+inductive CReach (owner : Nat → Nat) (s0 : CState) : CState → Prop where
+  | refl : CReach owner s0 s0
+  | step {s s'} : CReach owner s0 s → CStep owner s s' → CReach owner s0 s'
 
-structure CInv (n : Nat) (s : CState) : Prop where
-  mono : ∀ k, s.snap k ≤ s.gen k
-  held : ∃ k, k < n ∧ s.slot k = true ∧ s.armed ≠ some k
-  scan : (∀ k, k < n → s.gen k = s.snap k) → s.seen = true ∨
-           ∃ k, s.pos ≤ k ∧ k < n ∧ s.slot k = true ∧ s.armed ≠ some k
+structure CInv (owner : Nat → Nat) (s : CState) : Prop where
+  nle       : s.snapN ≤ s.n
+  mono      : ∀ r, s.snap r ≤ s.gen r
+  readyMono : ∀ r, s.ready r = true → s.snapReady r = true
+  held      : ∃ k, k < s.n ∧ s.slot k = true ∧ s.ready (owner k) = true ∧ s.armed ≠ some k
+  scan      : (∀ k, k < s.snapN → s.gen (owner k) = s.snap (owner k)) →
+              (∀ k, k < s.snapN → s.snapReady (owner k) = true → s.ready (owner k) = true) →
+              s.seen = true ∨
+                ∃ k, s.pos ≤ k ∧ k < s.snapN ∧ s.slot k = true ∧
+                  s.ready (owner k) = true ∧ s.armed ≠ some k
 
 theorem none_ne_some (k : Nat) : (none : Option Nat) ≠ some k :=
   fun e => nomatch e
 
-theorem cinv_step {n : Nat} {s s' : CState} (h : CInv n s)
-    (st : CStep n s s') : CInv n s' := by
+theorem cinv_step {owner : Nat → Nat} {s s' : CState}
+    (h : CInv owner s) (st : CStep owner s s') : CInv owner s' := by
   cases st with
   | restart =>
-    refine ⟨fun k => Nat.le_refl _, h.held, fun _ => Or.inr ?_⟩
-    obtain ⟨k, hk⟩ := h.held
-    exact ⟨k, Nat.zero_le k, hk⟩
+    refine ⟨Nat.le_refl _, fun _ => Nat.le_refl _, fun _ hr => hr, h.held, fun _ _ => Or.inr ?_⟩
+    obtain ⟨k, hkn, hs, hr, ha⟩ := h.held
+    exact ⟨k, Nat.zero_le k, hkn, hs, hr, ha⟩
   | scan hp =>
-    refine ⟨h.mono, h.held, fun hd => ?_⟩
+    refine ⟨h.nle, h.mono, h.readyMono, h.held, fun hd hrm => ?_⟩
     change (s.seen || s.slot s.pos) = true ∨
-      ∃ k, s.pos + 1 ≤ k ∧ k < n ∧ s.slot k = true ∧ s.armed ≠ some k
-    cases h.scan hd with
+      ∃ k, s.pos + 1 ≤ k ∧ k < s.snapN ∧ s.slot k = true ∧
+        s.ready (owner k) = true ∧ s.armed ≠ some k
+    cases h.scan hd hrm with
     | inl a => exact Or.inl (by rw [a]; rfl)
     | inr b =>
-      obtain ⟨k, hle, hkn, hs, ha⟩ := b
+      obtain ⟨k, hle, hkn, hs, hr, ha⟩ := b
       cases Nat.lt_or_eq_of_le hle with
-      | inl lt => exact Or.inr ⟨k, lt, hkn, hs, ha⟩
+      | inl lt => exact Or.inr ⟨k, lt, hkn, hs, hr, ha⟩
       | inr e =>
         refine Or.inl ?_
         rw [e, hs]; cases s.seen <;> rfl
-  | copy i j idle hi hj =>
-    have na : ∀ k, s.armed ≠ some k := fun k => by
-      rw [idle]; exact none_ne_some k
+  | grow dn =>
+    refine ⟨Nat.le_trans h.nle (Nat.le_add_right _ _), h.mono, h.readyMono, ?_, h.scan⟩
+    obtain ⟨k, hkn, hs, hr, ha⟩ := h.held
+    exact ⟨k, Nat.lt_of_lt_of_le hkn (Nat.le_add_right _ _), hs, hr, ha⟩
+  | copy i j idle hi hj hrj =>
+    have na : ∀ k, s.armed ≠ some k := fun k => by rw [idle]; exact none_ne_some k
     have keep : ∀ k, s.slot k = true → upd s.slot j true k = true := by
       intro k hk
       cases Nat.decEq k j with
       | isTrue e => subst e; exact upd_eq _ _ _
       | isFalse ne => rw [upd_ne _ _ ne]; exact hk
-    refine ⟨h.mono, ⟨j, hj, upd_eq _ _ _, na j⟩, fun hd => ?_⟩
-    cases h.scan hd with
+    refine ⟨h.nle, h.mono, h.readyMono, ⟨j, hj, upd_eq _ _ _, hrj, na j⟩, fun hd hrm => ?_⟩
+    cases h.scan hd hrm with
     | inl a => exact Or.inl a
     | inr b =>
-      obtain ⟨k, hle, hkn, hs, ha⟩ := b
-      exact Or.inr ⟨k, hle, hkn, keep k hs, ha⟩
+      obtain ⟨k, hle, hkn, hs, hr, ha⟩ := b
+      exact Or.inr ⟨k, hle, hkn, keep k hs, hr, ha⟩
   | announce i bump idle hin still quiet =>
     have other : ∀ k, k ≠ i → some i ≠ some k := fun k ne e =>
       ne (Option.some.inj e).symm
-    refine ⟨?_, ?_, fun hd => ?_⟩
-    · intro k
+    refine ⟨h.nle, ?_, h.readyMono, ?_, fun hd hrm => ?_⟩
+    · intro r
       cases bump with
-      | false => exact h.mono k
+      | false => exact h.mono r
       | true =>
-        show s.snap k ≤ upd s.gen i (s.gen i + 1) k
-        cases Nat.decEq k i with
-        | isTrue e =>
-          subst e; rw [upd_eq]; exact Nat.le_succ_of_le (h.mono k)
-        | isFalse ne =>
-          rw [upd_ne _ _ ne]; exact h.mono k
-    · obtain ⟨k, ne, hkn, hs⟩ := still
-      exact ⟨k, hkn, hs, other k ne⟩
+        show s.snap r ≤ upd s.gen (owner i) (s.gen (owner i) + 1) r
+        cases Nat.decEq r (owner i) with
+        | isTrue e => subst e; rw [upd_eq]; exact Nat.le_succ_of_le (h.mono (owner i))
+        | isFalse ne => rw [upd_ne _ _ ne]; exact h.mono r
+    · obtain ⟨k, ne, hkn, hs, hr⟩ := still
+      exact ⟨k, hkn, hs, hr, other k ne⟩
     · cases bump with
       | true =>
-        have hi : upd s.gen i (s.gen i + 1) i = s.snap i := hd i hin
-        rw [upd_eq] at hi
-        exact absurd (hi ▸ h.mono i) (Nat.not_succ_le_self _)
-      | false =>
-        cases h.scan hd with
+        have hgd : ∀ k, k < s.snapN → s.gen (owner k) = s.snap (owner k) := by
+          intro k hk
+          have h1 : upd s.gen (owner i) (s.gen (owner i) + 1) (owner k) = s.snap (owner k) :=
+            hd k hk
+          cases Nat.decEq (owner k) (owner i) with
+          | isTrue e =>
+            rw [e, upd_eq] at h1
+            exact absurd (h1 ▸ h.mono (owner i)) (Nat.not_succ_le_self _)
+          | isFalse ne =>
+            rw [upd_ne _ _ ne] at h1; exact h1
+        cases h.scan hgd hrm with
         | inl a => exact Or.inl a
         | inr b =>
-          obtain ⟨w, hle, hwn, hs, _⟩ := b
+          obtain ⟨w, hle, hwn, hs, hr, _⟩ := b
+          cases Nat.decEq w i with
+          | isFalse ne => exact Or.inr ⟨w, hle, hwn, hs, hr, other w ne⟩
+          | isTrue e =>
+            have h1 : upd s.gen (owner i) (s.gen (owner i) + 1) (owner w) = s.snap (owner w) :=
+              hd w hwn
+            rw [e, upd_eq] at h1
+            exact absurd (h1 ▸ h.mono (owner i)) (Nat.not_succ_le_self _)
+      | false =>
+        cases h.scan hd hrm with
+        | inl a => exact Or.inl a
+        | inr b =>
+          obtain ⟨w, hle, hwn, hs, hr, _⟩ := b
           refine Or.inr ?_
           cases Nat.decEq w i with
-          | isFalse ne => exact ⟨w, hle, hwn, hs, other w ne⟩
+          | isFalse ne => exact ⟨w, hle, hwn, hs, hr, other w ne⟩
           | isTrue e =>
-            obtain ⟨k, gt, hkn, hk⟩ := quiet rfl
-            exact ⟨k, Nat.le_of_lt (Nat.lt_of_le_of_lt (e ▸ hle) gt), hkn, hk,
+            obtain ⟨k, gt, hkn, hk, hrk⟩ := quiet rfl
+            exact ⟨k, Nat.le_of_lt (Nat.lt_of_le_of_lt (e ▸ hle) gt), hkn, hk, hrk,
               other k (Nat.ne_of_gt gt)⟩
   | remove i ha =>
     have keep : ∀ k, s.slot k = true → s.armed ≠ some k →
@@ -1025,37 +1087,83 @@ theorem cinv_step {n : Nat} {s s' : CState} (h : CInv n s)
       intro k hk ne
       have ki : k ≠ i := fun e => ne (by rw [e]; exact ha)
       rw [upd_ne _ _ ki]; exact hk
-    refine ⟨h.mono, ?_, fun hd => ?_⟩
-    · obtain ⟨k, hkn, hs, ne⟩ := h.held
-      exact ⟨k, hkn, keep k hs ne, none_ne_some k⟩
-    · cases h.scan hd with
+    refine ⟨h.nle, h.mono, h.readyMono, ?_, fun hd hrm => ?_⟩
+    · obtain ⟨k, hkn, hs, hr, ne⟩ := h.held
+      exact ⟨k, hkn, keep k hs ne, hr, none_ne_some k⟩
+    · cases h.scan hd hrm with
       | inl a => exact Or.inl a
       | inr b =>
-        obtain ⟨k, hle, hkn, hs, ne⟩ := b
-        exact Or.inr ⟨k, hle, hkn, keep k hs ne, none_ne_some k⟩
+        obtain ⟨k, hle, hkn, hs, hr, ne⟩ := b
+        exact Or.inr ⟨k, hle, hkn, keep k hs ne, hr, none_ne_some k⟩
+  | clearAfterBump i idle hbumped still =>
+    have na : ∀ k, s.armed ≠ some k := fun k => by rw [idle]; exact none_ne_some k
+    refine ⟨h.nle, h.mono, h.readyMono, ?_, fun hd hrm => ?_⟩
+    · obtain ⟨k, ne, hkn, hs, hr⟩ := still
+      exact ⟨k, hkn, (upd_ne _ _ ne).trans hs, hr, na k⟩
+    · cases h.scan hd hrm with
+      | inl a => exact Or.inl a
+      | inr b =>
+        obtain ⟨w, hle, hwn, hs, hr, ha⟩ := b
+        cases Nat.decEq w i with
+        | isFalse ne => exact Or.inr ⟨w, hle, hwn, (upd_ne _ _ ne).trans hs, hr, ha⟩
+        | isTrue e =>
+          have h1 := hd w hwn
+          rw [e] at h1
+          exact absurd (h1 ▸ hbumped) (Nat.lt_irrefl _)
+  | reap r0 idle still =>
+    have na : ∀ k, s.armed ≠ some k := fun k => by rw [idle]; exact none_ne_some k
+    refine ⟨h.nle, h.mono, ?_, ?_, fun hd hrm' => ?_⟩
+    · intro r hr
+      change upd s.ready r0 false r = true at hr
+      cases Nat.decEq r r0 with
+      | isTrue e => subst e; rw [upd_eq] at hr; exact Bool.noConfusion hr
+      | isFalse ne => rw [upd_ne _ _ ne] at hr; exact h.readyMono r hr
+    · obtain ⟨k, hne, hkn, hs, hr⟩ := still
+      exact ⟨k, hkn, (ifF hne).trans hs, (upd_ne _ _ hne).trans hr, na k⟩
+    · have hrm : ∀ k, k < s.snapN → s.snapReady (owner k) = true → s.ready (owner k) = true := by
+        intro k hk hsr
+        have h1 : upd s.ready r0 false (owner k) = true := hrm' k hk hsr
+        cases Nat.decEq (owner k) r0 with
+        | isTrue e => rw [e, upd_eq] at h1; exact Bool.noConfusion h1
+        | isFalse ne => rw [upd_ne _ _ ne] at h1; exact h1
+      cases h.scan hd hrm with
+      | inl a => exact Or.inl a
+      | inr b =>
+        obtain ⟨w, hle, hwn, hs, hr, ha⟩ := b
+        have hsr : s.snapReady (owner w) = true := h.readyMono (owner w) hr
+        have h1 : upd s.ready r0 false (owner w) = true := hrm' w hwn hsr
+        have hne : owner w ≠ r0 := fun e => by
+          rw [e, upd_eq] at h1; exact Bool.noConfusion h1
+        exact Or.inr ⟨w, hle, hwn, (ifF hne).trans hs, h1, ha⟩
 
-theorem creach_inv {n : Nat} {s0 s : CState}
+theorem creach_inv {owner : Nat → Nat} {s0 s : CState}
     (start : s0.pos = 0) (idle : s0.armed = none)
-    (hmono : ∀ k, s0.snap k ≤ s0.gen k)
-    (pinned : ∃ k, k < n ∧ s0.slot k = true) (r : CReach n s0 s) :
-    CInv n s := by
+    (hnle : s0.snapN = s0.n)
+    (hmono : ∀ r, s0.snap r ≤ s0.gen r)
+    (hrmono : ∀ r, s0.ready r = true → s0.snapReady r = true)
+    (pinned : ∃ k, k < s0.n ∧ s0.slot k = true ∧ s0.ready (owner k) = true)
+    (r : CReach owner s0 s) :
+    CInv owner s := by
   induction r with
   | refl =>
-    obtain ⟨k, hkn, hs⟩ := pinned
+    obtain ⟨k, hkn, hs, hr⟩ := pinned
     have na : s0.armed ≠ some k := by rw [idle]; exact none_ne_some k
-    exact ⟨hmono, ⟨k, hkn, hs, na⟩,
-      fun _ => Or.inr ⟨k, start ▸ Nat.zero_le k, hkn, hs, na⟩⟩
+    exact ⟨Nat.le_of_eq hnle, hmono, hrmono, ⟨k, hkn, hs, hr, na⟩,
+      fun _ _ => Or.inr ⟨k, start ▸ Nat.zero_le k, hnle ▸ hkn, hs, hr, na⟩⟩
   | step _ st ih => exact cinv_step ih st
 
-/-- A completed scan with unchanged per-slot generation counters must have observed the pin. -/
-theorem checked_scan_safe {n : Nat} {s0 s : CState}
+/-- A completed scan with unchanged `rd->hzgen` and `g->ready` must have observed the pin. -/
+theorem checked_scan_safe {owner : Nat → Nat} {s0 s : CState}
     (start : s0.pos = 0) (idle : s0.armed = none)
-    (hmono : ∀ k, s0.snap k ≤ s0.gen k)
-    (pinned : ∃ k, k < n ∧ s0.slot k = true)
-    (r : CReach n s0 s) (done : s.pos = n)
-    (clean : ∀ k, k < n → s.gen k = s.snap k) :
+    (hnle : s0.snapN = s0.n)
+    (hmono : ∀ r, s0.snap r ≤ s0.gen r)
+    (hrmono : ∀ r, s0.ready r = true → s0.snapReady r = true)
+    (pinned : ∃ k, k < s0.n ∧ s0.slot k = true ∧ s0.ready (owner k) = true)
+    (r : CReach owner s0 s) (done : s.pos = s.snapN)
+    (cleanGen : ∀ k, k < s.snapN → s.gen (owner k) = s.snap (owner k))
+    (cleanReady : ∀ k, k < s.snapN → s.snapReady (owner k) = true → s.ready (owner k) = true) :
     s.seen = true := by
-  cases (creach_inv start idle hmono pinned r).scan clean with
+  cases (creach_inv start idle hnle hmono hrmono pinned r).scan cleanGen cleanReady with
   | inl a => exact a
   | inr b =>
     obtain ⟨k, hle, hkn, _⟩ := b
@@ -1064,158 +1172,342 @@ theorem checked_scan_safe {n : Nat} {s0 s : CState}
 
 end Hazard
 
-/-! ## 3. Weak-Memory Reader/Monitor and Hazard-Pointer Ordering -/
+/-! ## 3. RC11 Weak-Memory Model and Ordering Proofs -/
 
 namespace Weak
 
-structure Run where
-  isQs     : Nat → Prop
-  isOn     : Nat → Prop
-  isOff    : Nat → Prop
-  w        : Nat
-  l        : Nat
-  a        : Nat
-  cut      : Nat
-  wl       : w < l
-  la       : l ≤ a
-  online   : isOn w
-  noQs     : ∀ p, isQs p → l ≤ p → p ≤ a → False
-  noOff    : ∀ p, isOff p → w ≤ p → p ≤ a → False
-  distinct : ∀ p, isOn p → isOff p → False
-  before   : l < cut
+/-- C11/RC11 memory ordering modes. -/
+inductive Mode where
+  | rlx | acq | rel | acq_rel | sc
 
-/-- If `gpsnap` or `gppoll` reads `on == 0` from store `p`, then `p` is after the last access `a`. -/
-theorem off_is_late (x : Run) (p : Nat) (hp : x.isOff p)
-    (coh : ∀ q, x.isOn q → q < x.cut → q ≤ p) : x.a < p := by
-  have hw : x.w ≤ p :=
-    coh x.w x.online (Nat.lt_trans x.wl x.before)
-  cases Nat.lt_or_ge x.a p with
-  | inl h => exact h
-  | inr h => exact (x.noOff p hp hw h).elim
+def Mode.isAcq : Mode → Bool
+  | .rlx     => false
+  | .acq     => true
+  | .rel     => false
+  | .acq_rel => true
+  | .sc      => true
 
-/-- If `gpsnap` reads `qs` from `s` and a later `gppoll` reads a distinct `p`, then `a < p`. -/
-theorem moved_is_late (x : Run) (s p : Nat) (hp : x.isQs p)
-    (snapCoh : ∀ q, x.isQs q → q < x.cut → q ≤ s)
-    (readRead : s ≤ p)
-    (moved : p ≠ s) : x.a < p := by
-  cases Nat.lt_or_ge x.a p with
-  | inl h => exact h
-  | inr h =>
-    cases Nat.lt_or_ge p x.l with
-    | inl early =>
-      have : p ≤ s := snapCoh p hp (Nat.lt_trans early x.before)
-      exact (moved (Nat.le_antisymm this readRead)).elim
-    | inr inside => exact (x.noQs p hp inside h).elim
+def Mode.isRel : Mode → Bool
+  | .rlx     => false
+  | .acq     => false
+  | .rel     => true
+  | .acq_rel => true
+  | .sc      => true
 
-/-- Hazard-pointer execution trace under weak memory with `smpmb()` landing at `cut`. -/
-structure HzRun where
-  isPin   : Nat → Prop
-  isUnpin : Nat → Prop
-  pin     : Nat
-  a       : Nat
-  cut     : Nat
-  pa      : pin ≤ a
-  pinned  : isPin pin
-  noUnpin : ∀ q, isUnpin q → pin ≤ q → q ≤ a → False
-  before  : pin < cut
+/-- Event kinds, including asymmetric `sigfence` (`atomic_signal_fence`) and OS `membarrier`. -/
+inductive Kind where
+  | read | write | rmw | fence | sigfence | membarrier
 
-/-- If `hzgather` reads an unpin store `q` after `smpmb()`, then the last access `a` precedes `q`. -/
-theorem hazard_is_seen (x : HzRun) (q : Nat) (hq : x.isUnpin q)
-    (coh : ∀ t, x.isPin t → t < x.cut → t ≤ q) : x.a < q := by
-  have hp : x.pin ≤ q := coh x.pin x.pinned x.before
-  cases Nat.lt_or_ge x.a q with
-  | inl h => exact h
-  | inr h => exact (x.noUnpin q hq hp h).elim
+/-- Axiomatic RC11 execution graph over abstract events, locations, and values. -/
+structure RC11Exec (E Loc Val : Type) where
+  kind : E → Kind
+  mode : E → Mode
+  loc  : E → Option Loc
+  val  : E → Option Val
+  sb   : E → E → Prop   -- sequenced-before
+  rf   : E → E → Prop   -- reads-from
+  mo   : E → E → Prop   -- modification-order (per location)
+  mb   : E → E → Prop   -- OS membarrier ordering between `membarrier` and `sigfence`
 
-/-- Satisfiability witness for `Run`. -/
-def exampleRun : Run where
-  isQs     := fun p => p = 2
-  isOn     := fun p => p = 0
-  isOff    := fun _ => False
-  w        := 0
-  l        := 1
-  a        := 1
-  cut      := 2
-  wl       := Nat.zero_lt_succ 0
-  la       := Nat.le_refl 1
-  online   := rfl
-  noQs     := fun p hp _ h => by subst hp; exact Nat.not_succ_le_self 1 h
-  noOff    := fun _ h => h.elim
-  distinct := fun _ _ h => h
-  before   := Nat.le_refl 2
+variable {E Loc Val : Type}
 
-/-- Axiomatic weak-memory execution over event IDs. -/
-structure Exec (E : Type) where
-  sb : E → E → Prop
-  sw : E → E → Prop
+def isWrite (ex : RC11Exec E Loc Val) (e : E) : Prop :=
+  ex.kind e = .write ∨ ex.kind e = .rmw
 
-/-- Happens-before relation: transitive closure of `sb ∪ sw`. -/
-inductive HB {E : Type} (ex : Exec E) : E → E → Prop where
+/-- Reads-before (`rb` / `fr`): read `r` reads from a write `mo`-before `w`. -/
+def rb (ex : RC11Exec E Loc Val) (r w : E) : Prop :=
+  ∃ w0, ex.rf w0 r ∧ ex.mo w0 w
+
+/-- Synchronizes-with (`sw`): release-acquire `rf` or OS `membarrier`/`sigfence` edge. -/
+inductive SW (ex : RC11Exec E Loc Val) : E → E → Prop where
+  | relAcq {w r : E} :
+      ex.rf w r → (ex.mode w).isRel = true → (ex.mode r).isAcq = true → SW ex w r
+  | mb {a b : E} :
+      ex.mb a b → SW ex a b
+
+/-- Happens-before (`hb`): transitive closure of `sb ∪ sw`. -/
+inductive HB (ex : RC11Exec E Loc Val) : E → E → Prop where
   | sb    {a b : E} : ex.sb a b → HB ex a b
-  | sw    {a b : E} : ex.sw a b → HB ex a b
+  | sw    {a b : E} : SW ex a b → HB ex a b
   | trans {a b c : E} : HB ex a b → HB ex b c → HB ex a c
 
-/-- Asymmetric Dekker (`xrcu_online` + `sigfence` vs. `gpsnap` + `smpmb`):
-    either `smpmb()` lands at or before the pointer load `l`, or `storerel(rd->on, 1)` precedes `cut`. -/
-theorem dekker_membarrier {w l cut : Nat} (hwl : w < l) :
-    cut ≤ l ∨ w < cut := by
-  cases Nat.lt_or_ge w cut with
-  | inl h => exact Or.inr h
-  | inr h => exact Or.inl (Nat.le_of_lt (Nat.lt_of_le_of_lt h hwl))
+/-- Extended coherence order (`eco`): transitive closure of `rf ∪ mo ∪ rb`. -/
+inductive Eco (ex : RC11Exec E Loc Val) : E → E → Prop where
+  | rf    {a b : E} : ex.rf a b → Eco ex a b
+  | mo    {a b : E} : ex.mo a b → Eco ex a b
+  | rb    {a b : E} : rb ex a b → Eco ex a b
+  | trans {a b c : E} : Eco ex a b → Eco ex b c → Eco ex a c
 
-/-- Quiescent-state and offline reclamation happens-before chain. -/
-theorem reclaim_hb {E : Type} (ex : Exec E)
-    (access qsRel qsAcq cgpRel cgpAcq free : E)
+/-- `(sb ∪ rf)+` for RC11 no-thin-air acyclicity. -/
+inductive SbRf (ex : RC11Exec E Loc Val) : E → E → Prop where
+  | sb    {a b : E} : ex.sb a b → SbRf ex a b
+  | rf    {a b : E} : ex.rf a b → SbRf ex a b
+  | trans {a b c : E} : SbRf ex a b → SbRf ex b c → SbRf ex a c
+
+/-- RC11 consistency axioms plus the OS `membarrier` total-order axiom. -/
+structure Consistent (ex : RC11Exec E Loc Val) : Prop where
+  coh         : ∀ a b, HB ex a b → ¬ Eco ex b a
+  mo_irrefl   : ∀ w, ¬ ex.mo w w
+  mo_trans    : ∀ a b c, ex.mo a b → ex.mo b c → ex.mo a c
+  mo_total    : ∀ w1 w2 l, isWrite ex w1 → isWrite ex w2 →
+                  ex.loc w1 = some l → ex.loc w2 = some l →
+                  w1 ≠ w2 → ex.mo w1 w2 ∨ ex.mo w2 w1
+  rf_func     : ∀ w1 w2 r, ex.rf w1 r → ex.rf w2 r → w1 = w2
+  atomicity   : ∀ r w, ex.kind w = .rmw → ex.rf r w →
+                  ¬ (∃ m, ex.mo r m ∧ ex.mo m w)
+  no_thin_air : ∀ a, ¬ SbRf ex a a
+  mb_total    : ∀ m f, ex.kind m = .membarrier → ex.kind f = .sigfence →
+                  ex.mb m f ∨ ex.mb f m
+
+/-- Asymmetric Dekker (`xrcu_online` + `sigfence` vs. `gpsnap` + `smpmb`):
+    every `membarrier` is totally ordered with every `sigfence` on a registered thread. -/
+theorem dekker_membarrier (ex : RC11Exec E Loc Val) (c : Consistent ex)
+    {m f : E} (hm : ex.kind m = .membarrier) (hf : ex.kind f = .sigfence) :
+    HB ex m f ∨ HB ex f m := by
+  cases c.mb_total m f hm hf with
+  | inl h => exact Or.inl (.sw (.mb h))
+  | inr h => exact Or.inr (.sw (.mb h))
+
+/-- If `gpsnap`/`gppoll` (after `smpmb()`) reads `on == 0` from store `p`,
+    then `p` is `mo`-after the reader's `on = 1` store `w`. -/
+theorem off_is_late (ex : RC11Exec E Loc Val) (c : Consistent ex)
+    {l : Loc} {w f m rOn p : E}
+    (hw_wr : isWrite ex w) (hp_wr : isWrite ex p)
+    (hw_loc : ex.loc w = some l) (hp_loc : ex.loc p = some l)
+    (hne : p ≠ w)
+    (hwf : ex.sb w f) (hfm : ex.mb f m) (hmr : ex.sb m rOn)
+    (hrf : ex.rf p rOn) :
+    ex.mo w p := by
+  have hhb : HB ex w rOn :=
+    .trans (.sb hwf) (.trans (.sw (.mb hfm)) (.sb hmr))
+  cases c.mo_total p w l hp_wr hw_wr hp_loc hw_loc hne with
+  | inr hwp => exact hwp
+  | inl hpw =>
+    exact (c.coh w rOn hhb (.rb ⟨p, hrf, hpw⟩)).elim
+
+/-- If `gpsnap` (after `smpmb()`) reads `qs` from `s` and a later `gppoll` reads a distinct `p`,
+    then `p` cannot have happened before the reader's `sigfence` `f`. -/
+theorem moved_is_late (ex : RC11Exec E Loc Val) (c : Consistent ex)
+    {l : Loc} {f m rSnap rPoll s p : E}
+    (hs_wr : isWrite ex s) (hp_wr : isWrite ex p)
+    (hs_loc : ex.loc s = some l) (hp_loc : ex.loc p = some l)
+    (hfm : ex.mb f m) (hms : ex.sb m rSnap) (hsp : ex.sb rSnap rPoll)
+    (hrf_s : ex.rf s rSnap) (hrf_p : ex.rf p rPoll)
+    (hdiff : p ≠ s) :
+    ¬ HB ex p f := by
+  intro hpf
+  have hpr : HB ex p rSnap :=
+    .trans hpf (.trans (.sw (.mb hfm)) (.sb hms))
+  cases c.mo_total s p l hs_wr hp_wr hs_loc hp_loc hdiff.symm with
+  | inl hsp_mo =>
+    exact c.coh p rSnap hpr (.rb ⟨s, hrf_s, hsp_mo⟩)
+  | inr hps_mo =>
+    have heco : Eco ex rPoll rSnap :=
+      .trans (.rb ⟨p, hrf_p, hps_mo⟩) (.rf hrf_s)
+    exact c.coh rSnap rPoll (.sb hsp) heco
+
+theorem hazard_is_seen (ex : RC11Exec E Loc Val) (c : Consistent ex)
+    {l : Loc} {pin f m rHz q : E}
+    (hpin_wr : isWrite ex pin) (hq_wr : isWrite ex q)
+    (hpin_loc : ex.loc pin = some l) (hq_loc : ex.loc q = some l)
+    (hne : q ≠ pin)
+    (hpf : ex.sb pin f) (hfm : ex.mb f m) (hmr : HB ex m rHz)
+    (hrf : ex.rf q rHz) :
+    ex.mo pin q := by
+  have hhb : HB ex pin rHz :=
+    .trans (.sb hpf) (.trans (.sw (.mb hfm)) hmr)
+  cases c.mo_total q pin l hq_wr hpin_wr hq_loc hpin_loc hne with
+  | inr hpq => exact hpq
+  | inl hqp =>
+    exact (c.coh pin rHz hhb (.rb ⟨q, hrf, hqp⟩)).elim
+
+theorem reclaim_hb (ex : RC11Exec E Loc Val)
+    {access qsRel qsAcq cgpRel cgpAcq free : E}
     (h1 : ex.sb access qsRel)
-    (h2 : ex.sw qsRel qsAcq)
-    (h3 : ex.sb qsAcq cgpRel)
-    (h4 : ex.sw cgpRel cgpAcq)
+    (h2 : ex.rf qsRel qsAcq)
+    (h2r : (ex.mode qsRel).isRel = true) (h2a : (ex.mode qsAcq).isAcq = true)
+    (h3 : HB ex qsAcq cgpRel)
+    (h4 : ex.rf cgpRel cgpAcq)
+    (h4r : (ex.mode cgpRel).isRel = true) (h4a : (ex.mode cgpAcq).isAcq = true)
     (h5 : ex.sb cgpAcq free) :
     HB ex access free :=
-  .trans (.sb h1) (.trans (.sw h2) (.trans (.sb h3) (.trans (.sw h4) (.sb h5))))
+  .trans (.sb h1) (.trans (.sw (.relAcq h2 h2r h2a))
+    (.trans h3 (.trans (.sw (.relAcq h4 h4r h4a)) (.sb h5))))
 
 /-- Distributed hazard scanner happens-before chain (`hzbump` to `hzsnap` verification). -/
-theorem hzsnap_dirty_hb {E : Type} (ex : Exec E)
-    (bump unpinRel scanAcq checkAcq : E)
+theorem hzsnap_dirty_hb (ex : RC11Exec E Loc Val)
+    {bump unpinRel scanAcq checkAcq : E}
     (h1 : ex.sb bump unpinRel)
-    (h2 : ex.sw unpinRel scanAcq)
+    (h2 : ex.rf unpinRel scanAcq)
+    (h2r : (ex.mode unpinRel).isRel = true) (h2a : (ex.mode scanAcq).isAcq = true)
     (h3 : ex.sb scanAcq checkAcq) :
     HB ex bump checkAcq :=
-  .trans (.sb h1) (.trans (.sw h2) (.sb h3))
+  .trans (.sb h1) (.trans (.sw (.relAcq h2 h2r h2a)) (.sb h3))
 
-/-- Under write-read coherence, observing an unpin during scan forces `hzsnap` to see `cur ≠ snap`. -/
-theorem hzsnap_sees_bump {E : Type} (ex : Exec E)
-    (bump unpinRel scanAcq checkAcq : E) (snap cur : Nat)
+/-- Under RC11 coherence, observing an unpin during scan forces `hzsnap` to not read the stale `snap` write. -/
+theorem hzsnap_sees_bump (ex : RC11Exec E Loc Val) (c : Consistent ex)
+    {bump unpinRel scanAcq checkAcq snap cur : E}
     (h1 : ex.sb bump unpinRel)
-    (h2 : ex.sw unpinRel scanAcq)
+    (h2 : ex.rf unpinRel scanAcq)
+    (h2r : (ex.mode unpinRel).isRel = true) (h2a : (ex.mode scanAcq).isAcq = true)
     (h3 : ex.sb scanAcq checkAcq)
-    (coh : HB ex bump checkAcq → snap + 1 ≤ cur) :
+    (hmo : ex.mo snap bump)
+    (hrf : ex.rf cur checkAcq) :
     cur ≠ snap := by
-  have hle : snap + 1 ≤ cur :=
-    coh (hzsnap_dirty_hb ex bump unpinRel scanAcq checkAcq h1 h2 h3)
   intro heq
-  rw [heq] at hle
-  exact Nat.not_succ_le_self snap hle
+  subst heq
+  have hhb := hzsnap_dirty_hb ex h1 h2 h2r h2a h3
+  exact c.coh bump checkAcq hhb (.rb ⟨cur, hrf, hmo⟩)
 
 /-- Distinct RMWs on `l->ev` (`wake` vs. `monsleep`) are totally ordered in modification order. -/
-theorem wake_monsleep_mo {moW moM : Nat} (hne : moW ≠ moM) :
-    moW < moM ∨ moM < moW := by
-  cases Nat.lt_or_ge moW moM with
-  | inl h => exact Or.inl h
-  | inr h =>
-    cases Nat.lt_or_eq_of_le h with
-    | inl hlt => exact Or.inr hlt
-    | inr heq => exact absurd heq.symm hne
+theorem wake_monsleep_mo (ex : RC11Exec E Loc Val) (c : Consistent ex)
+    {l : Loc} {w m : E}
+    (hw : ex.kind w = .rmw) (hm : ex.kind m = .rmw)
+    (hw_loc : ex.loc w = some l) (hm_loc : ex.loc m = some l)
+    (hne : w ≠ m) :
+    ex.mo w m ∨ ex.mo m w :=
+  c.mo_total w m l (Or.inr hw) (Or.inr hm) hw_loc hm_loc hne
 
-/-- Slot reuse happens-before chain (`reapdead` to `slotclaim`). -/
-theorem slot_reuse_hb {E : Type} (ex : Exec E)
-    (flush clearReady clearUsedRel claimUsedAcq initRd : E)
+/-- Slot reuse happens-before chain (`reapdead` to `slotclaim`) derived from release-acquire `rf`. -/
+theorem slot_reuse_hb (ex : RC11Exec E Loc Val)
+    {flush clearReady clearUsedRel claimUsedAcq initRd : E}
     (h1 : ex.sb flush clearReady)
     (h2 : ex.sb clearReady clearUsedRel)
-    (h3 : ex.sw clearUsedRel claimUsedAcq)
+    (h3 : ex.rf clearUsedRel claimUsedAcq)
+    (h3r : (ex.mode clearUsedRel).isRel = true)
+    (h3a : (ex.mode claimUsedAcq).isAcq = true)
     (h4 : ex.sb claimUsedAcq initRd) :
     HB ex flush initRd :=
-  .trans (.sb h1) (.trans (.sb h2) (.trans (.sw h3) (.sb h4)))
+  .trans (.sb h1) (.trans (.sb h2) (.trans (.sw (.relAcq h3 h3r h3a)) (.sb h4)))
+
+inductive WEv where
+  | wr | sf | mb | rd
+
+def WEv.lt (a b : WEv) : Prop :=
+  match a with
+  | .wr => match b with | .wr => False | .sf => True  | .mb => True  | .rd => True
+  | .sf => match b with | .wr => False | .sf => False | .mb => True  | .rd => True
+  | .mb => match b with | .wr => False | .sf => False | .mb => False | .rd => True
+  | .rd => match b with | .wr => False | .sf => False | .mb => False | .rd => False
+
+private theorem WEv.lt_irrefl {a : WEv} (h : WEv.lt a a) : False := by
+  cases a <;> exact h
+
+private theorem WEv.lt_trans {a b c : WEv} (h1 : WEv.lt a b) (h2 : WEv.lt b c) :
+    WEv.lt a c := by
+  cases a <;> cases b <;> cases c <;> first | exact trivial | exact h1.elim | exact h2.elim
+
+def witnessExec : RC11Exec WEv Unit Unit where
+  kind := fun
+    | .wr => .write
+    | .sf => .sigfence
+    | .mb => .membarrier
+    | .rd => .read
+  mode := fun
+    | .wr => .rel
+    | .sf => .acq_rel
+    | .mb => .sc
+    | .rd => .acq
+  loc := fun
+    | .wr => some ()
+    | .sf => none
+    | .mb => none
+    | .rd => some ()
+  val := fun
+    | .wr => some ()
+    | .sf => none
+    | .mb => none
+    | .rd => some ()
+  sb := fun a b => (a = .wr ∧ b = .sf) ∨ (a = .mb ∧ b = .rd)
+  rf := fun a b => a = .wr ∧ b = .rd
+  mo := fun _ _ => False
+  mb := fun a b => a = .sf ∧ b = .mb
+
+private theorem witness_hb_lt {a b : WEv} (h : HB witnessExec a b) : WEv.lt a b := by
+  induction h with
+  | sb hs =>
+    cases hs with
+    | inl h => cases h.1; cases h.2; exact trivial
+    | inr h => cases h.1; cases h.2; exact trivial
+  | sw hs =>
+    cases hs with
+    | relAcq hrf _ _ => cases hrf.1; cases hrf.2; exact trivial
+    | mb hmb => cases hmb.1; cases hmb.2; exact trivial
+  | trans _ _ ih1 ih2 => exact WEv.lt_trans ih1 ih2
+
+private theorem witness_sbrf_lt {a b : WEv} (h : SbRf witnessExec a b) : WEv.lt a b := by
+  induction h with
+  | sb hs =>
+    cases hs with
+    | inl h => cases h.1; cases h.2; exact trivial
+    | inr h => cases h.1; cases h.2; exact trivial
+  | rf hrf => cases hrf.1; cases hrf.2; exact trivial
+  | trans _ _ ih1 ih2 => exact WEv.lt_trans ih1 ih2
+
+private theorem witness_eco_lt {a b : WEv} (h : Eco witnessExec a b) : WEv.lt a b := by
+  induction h with
+  | rf hrf => cases hrf.1; cases hrf.2; exact trivial
+  | mo hmo => exact hmo.elim
+  | rb hrb => obtain ⟨_, _, hmo⟩ := hrb; exact hmo.elim
+  | trans _ _ ih1 ih2 => exact WEv.lt_trans ih1 ih2
+
+/-- Non-vacuity witness: `Consistent` is satisfiable with `write`, `sigfence`, `membarrier`, `read`. -/
+theorem consistent_nonvacuous : ∃ ex : RC11Exec WEv Unit Unit, Consistent ex := by
+  refine ⟨witnessExec, {
+    coh := fun _ _ hhb heco =>
+      WEv.lt_irrefl (WEv.lt_trans (witness_hb_lt hhb) (witness_eco_lt heco))
+    mo_irrefl := fun _ h => h
+    mo_trans := fun _ _ _ h _ => h.elim
+    mo_total := fun w1 w2 _ hw1 hw2 _ _ hne => by
+      have h1 : w1 = .wr := by
+        cases w1 <;> cases hw1 with
+        | inl h => first | rfl | exact Kind.noConfusion h
+        | inr h => exact Kind.noConfusion h
+      have h2 : w2 = .wr := by
+        cases w2 <;> cases hw2 with
+        | inl h => first | rfl | exact Kind.noConfusion h
+        | inr h => exact Kind.noConfusion h
+      exact absurd (h1.trans h2.symm) hne
+    rf_func := fun _ _ _ h1 h2 => h1.1.trans h2.1.symm
+    atomicity := fun _ _ _ _ ⟨_, hmo, _⟩ => hmo
+    no_thin_air := fun _ h => WEv.lt_irrefl (witness_sbrf_lt h)
+    mb_total := fun m f hm hf => by
+      have hm' : m = .mb := by cases m <;> first | rfl | exact Kind.noConfusion hm
+      have hf' : f = .sf := by cases f <;> first | rfl | exact Kind.noConfusion hf
+      exact Or.inr ⟨hf', hm'⟩
+  }⟩
+
+theorem rc11_no_use_after_free (ex : RC11Exec E Loc Val) (c : Consistent ex)
+    {access qsRel qsAcq cgpRel cgpAcq free : E}
+    (h1 : ex.sb access qsRel)
+    (h2 : ex.rf qsRel qsAcq)
+    (h2r : (ex.mode qsRel).isRel = true) (h2a : (ex.mode qsAcq).isAcq = true)
+    (h3 : HB ex qsAcq cgpRel)
+    (h4 : ex.rf cgpRel cgpAcq)
+    (h4r : (ex.mode cgpRel).isRel = true) (h4a : (ex.mode cgpAcq).isAcq = true)
+    (h5 : ex.sb cgpAcq free) :
+    ¬ Eco ex free access :=
+  c.coh access free (reclaim_hb ex h1 h2 h2r h2a h3 h4 h4r h4a h5)
+
+theorem spsc_recycle_hb (ex : RC11Exec E Loc Val)
+    {slabUse linkRel peekAcq reuse : E}
+    (h1 : ex.sb slabUse linkRel)
+    (h2 : ex.rf linkRel peekAcq)
+    (h2r : (ex.mode linkRel).isRel = true)
+    (h2a : (ex.mode peekAcq).isAcq = true)
+    (h3 : ex.sb peekAcq reuse) :
+    HB ex slabUse reuse :=
+  .trans (.sb h1) (.trans (.sw (.relAcq h2 h2r h2a)) (.sb h3))
+
+theorem spsc_recycle_race_free (ex : RC11Exec E Loc Val) (c : Consistent ex)
+    {slabUse linkRel peekAcq reuse : E}
+    (h1 : ex.sb slabUse linkRel)
+    (h2 : ex.rf linkRel peekAcq)
+    (h2r : (ex.mode linkRel).isRel = true)
+    (h2a : (ex.mode peekAcq).isAcq = true)
+    (h3 : ex.sb peekAcq reuse) :
+    ¬ Eco ex reuse slabUse :=
+  c.coh slabUse reuse (spsc_recycle_hb ex h1 h2 h2r h2a h3)
 
 end Weak
 
@@ -1476,26 +1768,83 @@ theorem slabrun_partition (keep : Nat → Bool) :
       · show (slabrun keep es).1.length + ((slabrun keep es).2.length + 1) = es.length + 1
         rw [← Nat.add_assoc, hlen]
 
+/-- SPSC recycle queue node: `none` is `&w->freestub`, `some id` is a recycled slab. -/
+abbrev QNode := Option Nat
+
+def spscInit : List QNode := [none]
+
+def spscPush (q : List QNode) (id : Nat) : List QNode :=
+  q ++ [some id]
+
+/-- Models `slabreuse()`: never pops the tail sentinel and never returns `&w->freestub`. -/
+def spscPop : List QNode → Option Nat × List QNode
+  | []                => (none, [])
+  | [x]               => (none, [x])
+  | none :: y :: r    => spscPop (y :: r)
+  | some id :: y :: r => (some id, y :: r)
+
+def slabCount : List QNode → Nat
+  | []           => 0
+  | none :: xs   => slabCount xs
+  | some _ :: xs => slabCount xs + 1
+
+theorem spsc_push_nonempty (q : List QNode) (id : Nat) :
+    spscPush q id ≠ [] := by
+  cases q with
+  | nil => intro h; cases h
+  | cons _ _ => intro h; cases h
+
+theorem spsc_pop_nonempty : ∀ (q : List QNode), q ≠ [] → (spscPop q).2 ≠ []
+  | [], h => absurd rfl h
+  | [_], _ => fun h => nomatch h
+  | none :: y :: r, _ => spsc_pop_nonempty (y :: r) (fun h => nomatch h)
+  | some _ :: _ :: _, _ => fun h => nomatch h
+
+theorem spsc_push_count : ∀ (q : List QNode) (id : Nat),
+    slabCount (spscPush q id) = slabCount q + 1
+  | [], _ => rfl
+  | none :: xs, id => spsc_push_count xs id
+  | some _ :: xs, id => by
+    show slabCount (spscPush xs id) + 1 = (slabCount xs + 1) + 1
+    rw [spsc_push_count xs id]
+
+theorem spsc_pop_conserves : ∀ (q : List QNode),
+    slabCount (spscPop q).2 + (match (spscPop q).1 with | none => 0 | some _ => 1) = slabCount q
+  | [] => rfl
+  | [_] => Nat.add_zero _
+  | none :: y :: r => spsc_pop_conserves (y :: r)
+  | some _ :: _ :: _ => rfl
+
+
 end Slab
 
 #print axioms Quorum.reclaim_safe
 #print axioms Quorum.no_lost_wakeup
 #print axioms Quorum.reclaim_reachable
+#print axioms Quorum.blocked_monitor_wakes
 #print axioms Hazard.checked_scan_safe
 #print axioms Hazard.pinned_is_seen
 #print axioms Hazard.downward_move_missed
+#print axioms Weak.dekker_membarrier
 #print axioms Weak.off_is_late
 #print axioms Weak.moved_is_late
 #print axioms Weak.hazard_is_seen
-#print axioms Weak.dekker_membarrier
 #print axioms Weak.reclaim_hb
 #print axioms Weak.hzsnap_dirty_hb
 #print axioms Weak.hzsnap_sees_bump
 #print axioms Weak.wake_monsleep_mo
 #print axioms Weak.slot_reuse_hb
+#print axioms Weak.consistent_nonvacuous
+#print axioms Weak.rc11_no_use_after_free
+#print axioms Weak.spsc_recycle_hb
+#print axioms Weak.spsc_recycle_race_free
 #print axioms Filter.bloom_no_false_negatives
 #print axioms Filter.bsearch_sound
 #print axioms Filter.hzmark_sound
 #print axioms Slab.slabrun_partition
+#print axioms Slab.spsc_push_nonempty
+#print axioms Slab.spsc_pop_nonempty
+#print axioms Slab.spsc_push_count
+#print axioms Slab.spsc_pop_conserves
 
 end Xrcu

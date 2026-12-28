@@ -12,6 +12,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  LEAN_TOOLCHAIN: leanprover/lean4:v4.37.1
+
 jobs:
   build-and-test:
     name: ${{ matrix.arch }} / ${{ matrix.cc }}
@@ -103,7 +106,7 @@ jobs:
       - uses: msys2/setup-msys2@v2
         with:
           msystem: UCRT64
-          update: true
+          update: false
           install: >-
             mingw-w64-ucrt-x86_64-gcc
             make
@@ -115,7 +118,7 @@ jobs:
 
       - name: Build DLL, tests, and examples
         run: |
-          make -j2 \
+          make -j"$(nproc)" \
             CC=gcc CXX=g++ \
             build gtest examples
 
@@ -144,9 +147,22 @@ jobs:
         with:
           arch: x64
 
+      - name: Cache GNU Make
+        id: cache-make
+        uses: actions/cache@v6
+        with:
+          path: C:\ProgramData\chocolatey\lib\make
+          key: choco-make-${{ runner.os }}-v1
+
       - name: Install GNU Make
+        if: steps.cache-make.outputs.cache-hit != 'true'
         shell: pwsh
         run: choco install make --yes --no-progress
+
+      - name: Add cached Make to PATH
+        if: steps.cache-make.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: echo "C:\ProgramData\chocolatey\lib\make\tools\install\bin" >> $env:GITHUB_PATH
 
       - name: Verify toolchain
         shell: bash
@@ -158,7 +174,7 @@ jobs:
       - name: Build DLL, tests, and examples
         shell: bash
         run: |
-          make -j2 \
+          make -j"$NUMBER_OF_PROCESSORS" \
             CC=clang-cl CXX=clang-cl \
             build gtest examples
 
@@ -188,6 +204,14 @@ jobs:
       - uses: rui314/setup-mold@v1
         with:
           make-default: true
+
+      - name: Cache LibFuzzer corpus
+        uses: actions/cache@v6
+        with:
+          path: build/corpus
+          key: fuzz-corpus-${{ runner.os }}-${{ github.sha }}
+          restore-keys: |
+            fuzz-corpus-${{ runner.os }}-
 
       - name: Build fuzzers
         run: |
@@ -242,15 +266,31 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      - name: Cache elan toolchain
+        id: cache-elan
+        uses: actions/cache@v6
+        with:
+          path: ~/.elan
+          key: elan-${{ runner.os }}-${{ runner.arch }}-${{ env.LEAN_TOOLCHAIN }}
+
       - name: Install Lean 4
+        if: steps.cache-elan.outputs.cache-hit != 'true'
         run: |
           curl -sSf https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh \
-            | sh -s -- -y --default-toolchain stable
+            | sh -s -- -y --default-toolchain "$LEAN_TOOLCHAIN"
 
-          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Add elan to PATH
+        run: echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
 
-      - name: Verify proofs
-        run: make lean4-xrcu-prover
+      - name: Verify proofs (zero axioms)
+        run: |
+          set -euo pipefail
+          out="$(make lean4-xrcu-prover 2>&1)"
+          printf '%s\n' "$out"
+          if printf '%s\n' "$out" | grep -q "depends on axioms:"; then
+            echo "ERROR: Proof depends on axioms!" >&2
+            exit 1
+          fi
 
   fmt-check:
     name: Format Check / clang-format-23
@@ -259,21 +299,33 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Install clang-format 23
+      - name: Cache clang-format-23 packages
+        id: cache-fmt
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/clang-format-23
+          key: clang-format-23-${{ runner.os }}-noble-v1
+
+      - name: Download clang-format-23 packages
+        if: steps.cache-fmt.outputs.cache-hit != 'true'
         run: |
-          set -euxo pipefail
+          set -euo pipefail
+          mkdir -p "$HOME/.cache/clang-format-23"
 
           sudo install -d -m 0755 /usr/share/keyrings
-
           curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key \
-            | sudo gpg --dearmor --yes \
-                -o /usr/share/keyrings/apt-llvm-org.gpg
+            | sudo gpg --dearmor --yes -o /usr/share/keyrings/apt-llvm-org.gpg
 
           echo "deb [signed-by=/usr/share/keyrings/apt-llvm-org.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" \
             | sudo tee /etc/apt/sources.list.d/llvm-23.list
 
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends clang-format-23
+          sudo apt-get install -y --no-install-recommends -d \
+            -o Dir::Cache::archives="$HOME/.cache/clang-format-23" \
+            clang-format-23
+
+      - name: Install clang-format-23 from cache
+        run: sudo dpkg -i "$HOME/.cache/clang-format-23"/*.deb
 
       - name: Check formatting
         run: |

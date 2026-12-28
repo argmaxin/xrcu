@@ -35,6 +35,9 @@ make lean4-xrcu-prover              # formal verification
 
 ### Example
 
+This showcases the API of xRCU:
+
+
 ```c
 #include "xrcu.h"
 #include <stdlib.h>
@@ -63,7 +66,7 @@ int main(void)
 }
 ```
 
-See `examples/` and documentation for more details.
+See `examples/` and documentation for more details and concrete examples.
 
 ## Documentation
 
@@ -73,7 +76,7 @@ Refer to doxygen page [here](https://xrcu.argmax.in/xrcu) and `xrcu.h` for more 
 
 * Compilers: Clang or GCC with C11 `<stdatomic.h>`, `<threads.h>`, and GNU builtins. MSVC `cl.exe` is rejected; use Clang/GCC with MinGW/Cygwin or `clang-cl` on Windows.
 * OS support: Linux (v4.14+) & FreeBSD (v14.1+) (`membarrier`), and Windows (`FlushProcessWriteBuffers`). Rest are unsupported.
-* Lean 4 proves the abstract protocol and ordering model rather than machine-checked C code refinement.
+* Lean 4 proves the abstract protocol, algorithms and ordering model (RC11).
 * Primary testing has been on Linux x86-64 (UMA).
 * Hardware testing on Linux (5.10.4, `rv64imafdc`) has been done for RV64 (`MilkV Duo256M`).
 * Tests in GitHub CI for Windows (Clang-cl + UCRT / GCC + MinGW) and Linux aarm64 have been done. 

@@ -188,6 +188,7 @@ struct slab
 
 _Static_assert(sizeof(struct slab) <= SLABMAXSZ, "slab exceeds a page");
 _Static_assert(SLABWORDS* U64BITS >= SLABCAP, "slab bulk bitset too small");
+_Static_assert(sizeof(struct seg*) <= sizeof(u64), "seg ptr exceeds u64");
 
 struct slabq
 {
@@ -652,10 +653,11 @@ hzsnap(struct leaf* l, struct hzset* hz)
             {
                 u64 ready = loadacq(g->ready);
                 u32 cnt = (u32) popcountll(ready);
-                if (unlikely(!hzgenreserve(l, gn, (size_t) cnt + 1u))) {
+                if (unlikely(!hzgenreserve(l, gn, (size_t) cnt + 2u))) {
                     return false;
                 }
                 u64* gbuf = l->hzgenbuf;
+                gbuf[gn++] = (u64) (uintptr_t) g;
                 gbuf[gn++] = ready;
                 struct reader* rds = g->rd;
                 u32 b;
@@ -668,33 +670,24 @@ hzsnap(struct leaf* l, struct hzset* hz)
 
         n = 0;
         size_t gi = 0;
-        for (u32 i = 0; i < nleaf && gi < gn; i++) {
-            if (!leaves[i]) {
-                continue;
-            }
-            struct seg* g;
-            foreachseg(g, leaves[i])
+        while (gi < gn) {
+            struct seg* g = (struct seg*) (uintptr_t) l->hzgenbuf[gi++];
+            u64 ready = l->hzgenbuf[gi++];
+            gi += (size_t) popcountll(ready);
+            struct reader* rds = g->rd;
+            u32 b;
+            foreachbit(b, ready)
             {
-                if (gi >= gn) {
-                    break;
+                struct reader* rd = &rds[b];
+                if (unlikely(!hzgather(l, &n, rd->hz, HZINL))) {
+                    return false;
                 }
-                u64 ready = l->hzgenbuf[gi++];
-                gi += (size_t) popcountll(ready);
-                struct reader* rds = g->rd;
-                u32 b;
-                foreachbit(b, ready)
-                {
-                    struct reader* rd = &rds[b];
-                    if (unlikely(!hzgather(l, &n, rd->hz, HZINL))) {
+                for (
+                    struct hzchunk* c = loadacq(rd->ext); c;
+                    c = loadacq(c->next)
+                ) {
+                    if (unlikely(!hzgather(l, &n, c->p, HZCHUNK))) {
                         return false;
-                    }
-                    for (
-                        struct hzchunk* c = loadacq(rd->ext); c;
-                        c = loadacq(c->next)
-                    ) {
-                        if (unlikely(!hzgather(l, &n, c->p, HZCHUNK))) {
-                            return false;
-                        }
                     }
                 }
             }
@@ -702,33 +695,24 @@ hzsnap(struct leaf* l, struct hzset* hz)
 
         bool dirty = false;
         gi = 0;
-        for (u32 i = 0; i < nleaf && gi < gn && !dirty; i++) {
-            if (!leaves[i]) {
-                continue;
+        while (gi < gn) {
+            struct seg* g = (struct seg*) (uintptr_t) l->hzgenbuf[gi++];
+            u64 snap_ready = l->hzgenbuf[gi++];
+            if (unlikely((loadacq(g->ready) & snap_ready) != snap_ready)) {
+                dirty = true;
+                break;
             }
-            struct seg* g;
-            foreachseg(g, leaves[i])
+            struct reader* rds = g->rd;
+            u32 b;
+            foreachbit(b, snap_ready)
             {
-                if (gi >= gn) {
-                    break;
-                }
-                u64 snap_ready = l->hzgenbuf[gi++];
-                if (unlikely((loadacq(g->ready) & snap_ready) != snap_ready)) {
+                if (unlikely(loadacq(rds[b].hzgen) != l->hzgenbuf[gi++])) {
                     dirty = true;
                     break;
                 }
-                struct reader* rds = g->rd;
-                u32 b;
-                foreachbit(b, snap_ready)
-                {
-                    if (unlikely(loadacq(rds[b].hzgen) != l->hzgenbuf[gi++])) {
-                        dirty = true;
-                        break;
-                    }
-                }
-                if (dirty) {
-                    break;
-                }
+            }
+            if (dirty) {
+                break;
             }
         }
 
@@ -1032,6 +1016,7 @@ slotflush(struct leaf* l, struct seg* g, u32 b)
         cur->n = w->fill;
         w->cur = NULL;
         w->fill = SLABCAP;
+        fetchadd(l->inflight, 1u);
         pendpush(l, cur);
     }
 
