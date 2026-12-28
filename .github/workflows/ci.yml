@@ -65,6 +65,31 @@ jobs:
           make CC=${{ matrix.cc }} \
             CXX=${{ matrix.cxx }} runexamples
 
+  freebsd:
+    name: FreeBSD / x86_64 / clang
+    runs-on: ubuntu-24.04
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build and test on FreeBSD
+        uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          copyback: false
+          prepare: |
+            pkg install -y gmake
+          run: |
+            set -eu
+            clang --version
+            gmake --version
+            gmake -j"$(sysctl -n hw.ncpu)" \
+              CC=clang CXX=clang++ \
+              ARCH_FLAG=x86-64 \
+              build gtest examples
+            gmake CC=clang CXX=clang++ ARCH_FLAG=x86-64 test
+            gmake CC=clang CXX=clang++ ARCH_FLAG=x86-64 runexamples
+
   windows-mingw:
     name: Windows / MinGW-w64 / GCC
     runs-on: windows-2022

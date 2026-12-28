@@ -85,16 +85,19 @@ FEATFLAGS       ?= -fstack-protector-strong \
                    -ftree-vectorize \
                    -fuse-ld=$(CCLD)
 
-LDFLAGS         ?= -Wl,-O1 \
+LDFLAGS			?= 
+
+ifneq ($(IS_FREEBSD),)
+LDFLAGS         += -lstdthreads
+endif
+
+LDFLAGS         += -Wl,-O1 \
                    -Wl,--as-needed \
                    -Wl,-z,pack-relative-relocs \
                    -Wl,-z,now,-z,relro \
                    -Wl,--no-as-needed \
                    -Wl,--as-needed
 
-ifneq ($(IS_FREEBSD),)
-LDFLAGS         += -lstdthreads
-endif
 endif
 
 OPTFLAGS        ?= -O2 \
@@ -120,6 +123,7 @@ CFLAGS          ?= -std=c11 \
                    $(BFLAGS)
 
 CXXFLAGS        ?= -std=c++20 \
+				   -pthread \
                    $(OPTFLAGS) \
                    $(DIAGFLAGS) \
                    $(FEATFLAGS) \
