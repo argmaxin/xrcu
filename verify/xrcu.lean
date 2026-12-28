@@ -932,110 +932,153 @@ theorem downward_move_missed :
   exact ⟨s0, _, rfl, ⟨1, Nat.lt_succ_self 1, rfl⟩, r4, rfl, rfl, rfl⟩
 
 /-- State for the distributed checked scanner with per-reader generation counters (`rd->hzgen`),
-    reader `ready` bits (`g->ready`), and dynamic slot count (`segappend`). -/
+    reader `ready` bits (`g->ready`), dynamic slot count (`segappend`),
+    concurrent per-slot announcements (`armed`), and concrete gathered pointers (`hzbuf`). -/
 structure CState where
   n         : Nat
   snapN     : Nat
-  slot      : Nat → Bool
+  slot      : Nat → Option Nat
   pos       : Nat
-  seen      : Bool
+  gathered  : List Nat
   gen       : Nat → Nat   -- indexed by reader id (`owner i`)
   snap      : Nat → Nat   -- snapshot of each reader's `hzgen`
   ready     : Nat → Bool  -- indexed by reader id (`g->ready`)
   snapReady : Nat → Bool  -- snapshot of `g->ready` at `restart`
-  armed     : Option Nat
+  armed     : Nat → Bool  -- concurrent in-flight announcements per slot
 
-inductive CStep (owner : Nat → Nat) : CState → CState → Prop where
+inductive CStep (owner : Nat → Nat) (p : Nat) : CState → CState → Prop where
   | restart (s : CState) :
-      CStep owner s { s with
-        pos := 0, seen := false, snap := s.gen, snapReady := s.ready, snapN := s.n }
+      CStep owner p s { s with
+        pos := 0, gathered := [], snap := s.gen, snapReady := s.ready, snapN := s.n }
   | scan (s : CState) (h : s.pos < s.snapN) :
-      CStep owner s { s with pos := s.pos + 1, seen := s.seen || s.slot s.pos }
+      CStep owner p s { s with
+        pos      := s.pos + 1
+        gathered := match s.slot s.pos with
+                    | some v => v :: s.gathered
+                    | none   => s.gathered }
   | grow (s : CState) (dn : Nat) :
-      CStep owner s { s with n := s.n + dn }
-  | copy (s : CState) (i j : Nat) (idle : s.armed = none)
-      (hi : s.slot i = true) (hj : j < s.n) (hr : s.ready (owner j) = true) :
-      CStep owner s { s with slot := upd s.slot j true }
-  | announce (s : CState) (i : Nat) (bump : Bool) (idle : s.armed = none)
-      (hin : i < s.n)
-      (still : ∃ k, k ≠ i ∧ k < s.n ∧ s.slot k = true ∧ s.ready (owner k) = true)
+      CStep owner p s { s with n := s.n + dn }
+  | regReady (s : CState) (r : Nat) :
+      CStep owner p s { s with
+        ready := upd s.ready r true
+        gen   := upd s.gen r (s.gen r + 1) }
+  | copy (s : CState) (i j : Nat)
+      (hi : s.slot i = some p) (hj : j < s.n)
+      (hr : s.ready (owner j) = true) (hna : s.armed j = false) :
+      CStep owner p s { s with slot := upd s.slot j (some p) }
+  | announce (s : CState) (i : Nat) (bump : Bool) (hin : i < s.n)
+      (still : ∃ k, k ≠ i ∧ k < s.n ∧ s.slot k = some p ∧
+        s.ready (owner k) = true ∧ s.armed k = false)
       (quiet : bump = false →
-        ∃ k, i < k ∧ k < s.snapN ∧ s.slot k = true ∧ s.ready (owner k) = true) :
-      CStep owner s { s with
-        armed := some i
+        ∃ k, i < k ∧ k < s.snapN ∧ s.slot k = some p ∧
+          s.ready (owner k) = true ∧ s.snapReady (owner k) = true ∧ s.armed k = false) :
+      CStep owner p s { s with
+        armed := upd s.armed i true
         gen   := if bump then upd s.gen (owner i) (s.gen (owner i) + 1) else s.gen }
-  | remove (s : CState) (i : Nat) (h : s.armed = some i) :
-      CStep owner s { s with slot := upd s.slot i false, armed := none }
-  | clearAfterBump (s : CState) (i : Nat) (idle : s.armed = none)
+  | remove (s : CState) (i : Nat) (h : s.armed i = true) :
+      CStep owner p s { s with
+        slot  := upd s.slot i none
+        armed := upd s.armed i false }
+  | clearAfterBump (s : CState) (i : Nat)
       (hbumped : s.snap (owner i) < s.gen (owner i))
-      (still : ∃ k, k ≠ i ∧ k < s.n ∧ s.slot k = true ∧ s.ready (owner k) = true) :
-      CStep owner s { s with slot := upd s.slot i false }
-  | reap (s : CState) (r : Nat) (idle : s.armed = none)
-      (still : ∃ k, owner k ≠ r ∧ k < s.n ∧ s.slot k = true ∧ s.ready (owner k) = true) :
-      CStep owner s { s with
+      (still : ∃ k, k ≠ i ∧ k < s.n ∧ s.slot k = some p ∧
+        s.ready (owner k) = true ∧ s.armed k = false) :
+      CStep owner p s { s with slot := upd s.slot i none }
+  | reap (s : CState) (r : Nat)
+      (still : ∃ k, owner k ≠ r ∧ k < s.n ∧ s.slot k = some p ∧
+        s.ready (owner k) = true ∧ s.armed k = false) :
+      CStep owner p s { s with
         ready := upd s.ready r false
-        slot  := fun k => if owner k = r then false else s.slot k }
+        slot  := fun k => if owner k = r then none else s.slot k }
 
-inductive CReach (owner : Nat → Nat) (s0 : CState) : CState → Prop where
-  | refl : CReach owner s0 s0
-  | step {s s'} : CReach owner s0 s → CStep owner s s' → CReach owner s0 s'
+inductive CReach (owner : Nat → Nat) (p : Nat) (s0 : CState) : CState → Prop where
+  | refl : CReach owner p s0 s0
+  | step {s s'} : CReach owner p s0 s → CStep owner p s s' → CReach owner p s0 s'
 
-structure CInv (owner : Nat → Nat) (s : CState) : Prop where
-  nle       : s.snapN ≤ s.n
-  mono      : ∀ r, s.snap r ≤ s.gen r
-  readyMono : ∀ r, s.ready r = true → s.snapReady r = true
-  held      : ∃ k, k < s.n ∧ s.slot k = true ∧ s.ready (owner k) = true ∧ s.armed ≠ some k
-  scan      : (∀ k, k < s.snapN → s.gen (owner k) = s.snap (owner k)) →
-              (∀ k, k < s.snapN → s.snapReady (owner k) = true → s.ready (owner k) = true) →
-              s.seen = true ∨
-                ∃ k, s.pos ≤ k ∧ k < s.snapN ∧ s.slot k = true ∧
-                  s.ready (owner k) = true ∧ s.armed ≠ some k
+structure CInv (owner : Nat → Nat) (p : Nat) (s : CState) : Prop where
+  nle  : s.snapN ≤ s.n
+  mono : ∀ r, s.snap r ≤ s.gen r
+  held : ∃ k, k < s.n ∧ s.slot k = some p ∧ s.ready (owner k) = true ∧ s.armed k = false
+  scan : (∀ k, k < s.snapN → s.gen (owner k) = s.snap (owner k)) →
+         (∀ k, k < s.snapN → s.snapReady (owner k) = true → s.ready (owner k) = true) →
+         p ∈ s.gathered ∨
+           ∃ k, s.pos ≤ k ∧ k < s.snapN ∧ s.slot k = some p ∧
+             s.ready (owner k) = true ∧ s.snapReady (owner k) = true ∧ s.armed k = false
 
-theorem none_ne_some (k : Nat) : (none : Option Nat) ≠ some k :=
-  fun e => nomatch e
-
-theorem cinv_step {owner : Nat → Nat} {s s' : CState}
-    (h : CInv owner s) (st : CStep owner s s') : CInv owner s' := by
+theorem cinv_step {owner : Nat → Nat} {p : Nat} {s s' : CState}
+    (h : CInv owner p s) (st : CStep owner p s s') : CInv owner p s' := by
   cases st with
   | restart =>
-    refine ⟨Nat.le_refl _, fun _ => Nat.le_refl _, fun _ hr => hr, h.held, fun _ _ => Or.inr ?_⟩
+    refine ⟨Nat.le_refl _, fun _ => Nat.le_refl _, h.held, fun _ _ => Or.inr ?_⟩
     obtain ⟨k, hkn, hs, hr, ha⟩ := h.held
-    exact ⟨k, Nat.zero_le k, hkn, hs, hr, ha⟩
+    exact ⟨k, Nat.zero_le k, hkn, hs, hr, hr, ha⟩
   | scan hp =>
-    refine ⟨h.nle, h.mono, h.readyMono, h.held, fun hd hrm => ?_⟩
-    change (s.seen || s.slot s.pos) = true ∨
-      ∃ k, s.pos + 1 ≤ k ∧ k < s.snapN ∧ s.slot k = true ∧
-        s.ready (owner k) = true ∧ s.armed ≠ some k
+    refine ⟨h.nle, h.mono, h.held, fun hd hrm => ?_⟩
     cases h.scan hd hrm with
-    | inl a => exact Or.inl (by rw [a]; rfl)
+    | inl hm =>
+      refine Or.inl ?_
+      show p ∈ (match s.slot s.pos with | some v => v :: s.gathered | none => s.gathered)
+      cases s.slot s.pos with
+      | none => exact hm
+      | some v => exact .tail v hm
     | inr b =>
-      obtain ⟨k, hle, hkn, hs, hr, ha⟩ := b
+      obtain ⟨k, hle, hkn, hs, hr, hsr, ha⟩ := b
       cases Nat.lt_or_eq_of_le hle with
-      | inl lt => exact Or.inr ⟨k, lt, hkn, hs, hr, ha⟩
+      | inl lt => exact Or.inr ⟨k, lt, hkn, hs, hr, hsr, ha⟩
       | inr e =>
         refine Or.inl ?_
-        rw [e, hs]; cases s.seen <;> rfl
+        show p ∈ (match s.slot s.pos with | some v => v :: s.gathered | none => s.gathered)
+        rw [e, hs]
+        exact .head _
   | grow dn =>
-    refine ⟨Nat.le_trans h.nle (Nat.le_add_right _ _), h.mono, h.readyMono, ?_, h.scan⟩
+    refine ⟨Nat.le_trans h.nle (Nat.le_add_right _ _), h.mono, ?_, h.scan⟩
     obtain ⟨k, hkn, hs, hr, ha⟩ := h.held
     exact ⟨k, Nat.lt_of_lt_of_le hkn (Nat.le_add_right _ _), hs, hr, ha⟩
-  | copy i j idle hi hj hrj =>
-    have na : ∀ k, s.armed ≠ some k := fun k => by rw [idle]; exact none_ne_some k
-    have keep : ∀ k, s.slot k = true → upd s.slot j true k = true := by
+  | regReady r0 =>
+    refine ⟨h.nle, ?_, ?_, fun hd hrm' => ?_⟩
+    · intro r
+      show s.snap r ≤ upd s.gen r0 (s.gen r0 + 1) r
+      cases Nat.decEq r r0 with
+      | isTrue e => rw [e, upd_eq]; exact Nat.le_succ_of_le (h.mono r0)
+      | isFalse ne => rw [upd_ne _ _ ne]; exact h.mono r
+    · obtain ⟨k, hkn, hs, hr, ha⟩ := h.held
+      refine ⟨k, hkn, hs, ?_, ha⟩
+      show upd s.ready r0 true (owner k) = true
+      cases Nat.decEq (owner k) r0 with
+      | isTrue e => rw [e, upd_eq]
+      | isFalse ne => rw [upd_ne _ _ ne]; exact hr
+    · have hne_all : ∀ k, k < s.snapN → owner k ≠ r0 := by
+        intro k hk e
+        have h1 : upd s.gen r0 (s.gen r0 + 1) (owner k) = s.snap (owner k) := hd k hk
+        rw [e, upd_eq] at h1
+        exact absurd (h1 ▸ h.mono r0) (Nat.not_succ_le_self _)
+      have hgd : ∀ k, k < s.snapN → s.gen (owner k) = s.snap (owner k) := by
+        intro k hk
+        have h1 : upd s.gen r0 (s.gen r0 + 1) (owner k) = s.snap (owner k) := hd k hk
+        rw [upd_ne _ _ (hne_all k hk)] at h1; exact h1
+      have hrm : ∀ k, k < s.snapN → s.snapReady (owner k) = true → s.ready (owner k) = true := by
+        intro k hk hsr
+        have h1 : upd s.ready r0 true (owner k) = true := hrm' k hk hsr
+        rw [upd_ne _ _ (hne_all k hk)] at h1; exact h1
+      cases h.scan hgd hrm with
+      | inl a => exact Or.inl a
+      | inr b =>
+        obtain ⟨w, hle, hwn, hs, hr, hsr, ha⟩ := b
+        exact Or.inr ⟨w, hle, hwn, hs, (upd_ne _ _ (hne_all w hwn)).trans hr, hsr, ha⟩
+  | copy i j hi hj hrj hna =>
+    have keep : ∀ k, s.slot k = some p → upd s.slot j (some p) k = some p := by
       intro k hk
       cases Nat.decEq k j with
       | isTrue e => subst e; exact upd_eq _ _ _
       | isFalse ne => rw [upd_ne _ _ ne]; exact hk
-    refine ⟨h.nle, h.mono, h.readyMono, ⟨j, hj, upd_eq _ _ _, hrj, na j⟩, fun hd hrm => ?_⟩
+    refine ⟨h.nle, h.mono, ⟨j, hj, upd_eq _ _ _, hrj, hna⟩, fun hd hrm => ?_⟩
     cases h.scan hd hrm with
     | inl a => exact Or.inl a
     | inr b =>
-      obtain ⟨k, hle, hkn, hs, hr, ha⟩ := b
-      exact Or.inr ⟨k, hle, hkn, keep k hs, hr, ha⟩
-  | announce i bump idle hin still quiet =>
-    have other : ∀ k, k ≠ i → some i ≠ some k := fun k ne e =>
-      ne (Option.some.inj e).symm
-    refine ⟨h.nle, ?_, h.readyMono, ?_, fun hd hrm => ?_⟩
+      obtain ⟨k, hle, hkn, hs, hr, hsr, ha⟩ := b
+      exact Or.inr ⟨k, hle, hkn, keep k hs, hr, hsr, ha⟩
+  | announce i bump hin still quiet =>
+    refine ⟨h.nle, ?_, ?_, fun hd hrm => ?_⟩
     · intro r
       cases bump with
       | false => exact h.mono r
@@ -1044,8 +1087,8 @@ theorem cinv_step {owner : Nat → Nat} {s s' : CState}
         cases Nat.decEq r (owner i) with
         | isTrue e => subst e; rw [upd_eq]; exact Nat.le_succ_of_le (h.mono (owner i))
         | isFalse ne => rw [upd_ne _ _ ne]; exact h.mono r
-    · obtain ⟨k, ne, hkn, hs, hr⟩ := still
-      exact ⟨k, hkn, hs, hr, other k ne⟩
+    · obtain ⟨k, ne, hkn, hs, hr, ha⟩ := still
+      exact ⟨k, hkn, hs, hr, (upd_ne _ _ ne).trans ha⟩
     · cases bump with
       | true =>
         have hgd : ∀ k, k < s.snapN → s.gen (owner k) = s.snap (owner k) := by
@@ -1061,9 +1104,9 @@ theorem cinv_step {owner : Nat → Nat} {s s' : CState}
         cases h.scan hgd hrm with
         | inl a => exact Or.inl a
         | inr b =>
-          obtain ⟨w, hle, hwn, hs, hr, _⟩ := b
+          obtain ⟨w, hle, hwn, hs, hr, hsr, ha⟩ := b
           cases Nat.decEq w i with
-          | isFalse ne => exact Or.inr ⟨w, hle, hwn, hs, hr, other w ne⟩
+          | isFalse ne => exact Or.inr ⟨w, hle, hwn, hs, hr, hsr, (upd_ne _ _ ne).trans ha⟩
           | isTrue e =>
             have h1 : upd s.gen (owner i) (s.gen (owner i) + 1) (owner w) = s.snap (owner w) :=
               hd w hwn
@@ -1073,53 +1116,51 @@ theorem cinv_step {owner : Nat → Nat} {s s' : CState}
         cases h.scan hd hrm with
         | inl a => exact Or.inl a
         | inr b =>
-          obtain ⟨w, hle, hwn, hs, hr, _⟩ := b
+          obtain ⟨w, hle, hwn, hs, hr, hsr, ha⟩ := b
           refine Or.inr ?_
           cases Nat.decEq w i with
-          | isFalse ne => exact ⟨w, hle, hwn, hs, hr, other w ne⟩
+          | isFalse ne => exact ⟨w, hle, hwn, hs, hr, hsr, (upd_ne _ _ ne).trans ha⟩
           | isTrue e =>
-            obtain ⟨k, gt, hkn, hk, hrk⟩ := quiet rfl
-            exact ⟨k, Nat.le_of_lt (Nat.lt_of_le_of_lt (e ▸ hle) gt), hkn, hk, hrk,
-              other k (Nat.ne_of_gt gt)⟩
+            obtain ⟨k, gt, hkn, hk, hrk, hsrk, hak⟩ := quiet rfl
+            exact ⟨k, Nat.le_of_lt (Nat.lt_of_le_of_lt (e ▸ hle) gt), hkn, hk, hrk, hsrk,
+              (upd_ne _ _ (Nat.ne_of_gt gt)).trans hak⟩
   | remove i ha =>
-    have keep : ∀ k, s.slot k = true → s.armed ≠ some k →
-        upd s.slot i false k = true := by
-      intro k hk ne
-      have ki : k ≠ i := fun e => ne (by rw [e]; exact ha)
+    have keep : ∀ k, s.slot k = some p → s.armed k = false →
+        upd s.slot i none k = some p := by
+      intro k hk hna
+      have ki : k ≠ i := fun e => Bool.noConfusion (hna.symm.trans (e ▸ ha))
       rw [upd_ne _ _ ki]; exact hk
-    refine ⟨h.nle, h.mono, h.readyMono, ?_, fun hd hrm => ?_⟩
-    · obtain ⟨k, hkn, hs, hr, ne⟩ := h.held
-      exact ⟨k, hkn, keep k hs ne, hr, none_ne_some k⟩
+    have keepA : ∀ k, s.armed k = false → upd s.armed i false k = false := by
+      intro k hna
+      cases Nat.decEq k i with
+      | isTrue e => subst e; exact upd_eq _ _ _
+      | isFalse ne => rw [upd_ne _ _ ne]; exact hna
+    refine ⟨h.nle, h.mono, ?_, fun hd hrm => ?_⟩
+    · obtain ⟨k, hkn, hs, hr, hna⟩ := h.held
+      exact ⟨k, hkn, keep k hs hna, hr, keepA k hna⟩
     · cases h.scan hd hrm with
       | inl a => exact Or.inl a
       | inr b =>
-        obtain ⟨k, hle, hkn, hs, hr, ne⟩ := b
-        exact Or.inr ⟨k, hle, hkn, keep k hs ne, hr, none_ne_some k⟩
-  | clearAfterBump i idle hbumped still =>
-    have na : ∀ k, s.armed ≠ some k := fun k => by rw [idle]; exact none_ne_some k
-    refine ⟨h.nle, h.mono, h.readyMono, ?_, fun hd hrm => ?_⟩
-    · obtain ⟨k, ne, hkn, hs, hr⟩ := still
-      exact ⟨k, hkn, (upd_ne _ _ ne).trans hs, hr, na k⟩
+        obtain ⟨k, hle, hkn, hs, hr, hsr, hna⟩ := b
+        exact Or.inr ⟨k, hle, hkn, keep k hs hna, hr, hsr, keepA k hna⟩
+  | clearAfterBump i hbumped still =>
+    refine ⟨h.nle, h.mono, ?_, fun hd hrm => ?_⟩
+    · obtain ⟨k, ne, hkn, hs, hr, ha⟩ := still
+      exact ⟨k, hkn, (upd_ne _ _ ne).trans hs, hr, ha⟩
     · cases h.scan hd hrm with
       | inl a => exact Or.inl a
       | inr b =>
-        obtain ⟨w, hle, hwn, hs, hr, ha⟩ := b
+        obtain ⟨w, hle, hwn, hs, hr, hsr, ha⟩ := b
         cases Nat.decEq w i with
-        | isFalse ne => exact Or.inr ⟨w, hle, hwn, (upd_ne _ _ ne).trans hs, hr, ha⟩
+        | isFalse ne => exact Or.inr ⟨w, hle, hwn, (upd_ne _ _ ne).trans hs, hr, hsr, ha⟩
         | isTrue e =>
           have h1 := hd w hwn
           rw [e] at h1
           exact absurd (h1 ▸ hbumped) (Nat.lt_irrefl _)
-  | reap r0 idle still =>
-    have na : ∀ k, s.armed ≠ some k := fun k => by rw [idle]; exact none_ne_some k
-    refine ⟨h.nle, h.mono, ?_, ?_, fun hd hrm' => ?_⟩
-    · intro r hr
-      change upd s.ready r0 false r = true at hr
-      cases Nat.decEq r r0 with
-      | isTrue e => subst e; rw [upd_eq] at hr; exact Bool.noConfusion hr
-      | isFalse ne => rw [upd_ne _ _ ne] at hr; exact h.readyMono r hr
-    · obtain ⟨k, hne, hkn, hs, hr⟩ := still
-      exact ⟨k, hkn, (ifF hne).trans hs, (upd_ne _ _ hne).trans hr, na k⟩
+  | reap r0 still =>
+    refine ⟨h.nle, h.mono, ?_, fun hd hrm' => ?_⟩
+    · obtain ⟨k, hne, hkn, hs, hr, ha⟩ := still
+      exact ⟨k, hkn, (ifF hne).trans hs, (upd_ne _ _ hne).trans hr, ha⟩
     · have hrm : ∀ k, k < s.snapN → s.snapReady (owner k) = true → s.ready (owner k) = true := by
         intro k hk hsr
         have h1 : upd s.ready r0 false (owner k) = true := hrm' k hk hsr
@@ -1129,47 +1170,44 @@ theorem cinv_step {owner : Nat → Nat} {s s' : CState}
       cases h.scan hd hrm with
       | inl a => exact Or.inl a
       | inr b =>
-        obtain ⟨w, hle, hwn, hs, hr, ha⟩ := b
-        have hsr : s.snapReady (owner w) = true := h.readyMono (owner w) hr
+        obtain ⟨w, hle, hwn, hs, hr, hsr, ha⟩ := b
         have h1 : upd s.ready r0 false (owner w) = true := hrm' w hwn hsr
         have hne : owner w ≠ r0 := fun e => by
           rw [e, upd_eq] at h1; exact Bool.noConfusion h1
-        exact Or.inr ⟨w, hle, hwn, (ifF hne).trans hs, h1, ha⟩
+        exact Or.inr ⟨w, hle, hwn, (ifF hne).trans hs, h1, hsr, ha⟩
 
-theorem creach_inv {owner : Nat → Nat} {s0 s : CState}
-    (start : s0.pos = 0) (idle : s0.armed = none)
+theorem creach_inv {owner : Nat → Nat} {p : Nat} {s0 s : CState}
+    (start : s0.pos = 0)
     (hnle : s0.snapN = s0.n)
     (hmono : ∀ r, s0.snap r ≤ s0.gen r)
-    (hrmono : ∀ r, s0.ready r = true → s0.snapReady r = true)
-    (pinned : ∃ k, k < s0.n ∧ s0.slot k = true ∧ s0.ready (owner k) = true)
-    (r : CReach owner s0 s) :
-    CInv owner s := by
+    (pinned : ∃ k, k < s0.n ∧ s0.slot k = some p ∧
+      s0.ready (owner k) = true ∧ s0.snapReady (owner k) = true ∧ s0.armed k = false)
+    (r : CReach owner p s0 s) :
+    CInv owner p s := by
   induction r with
   | refl =>
-    obtain ⟨k, hkn, hs, hr⟩ := pinned
-    have na : s0.armed ≠ some k := by rw [idle]; exact none_ne_some k
-    exact ⟨Nat.le_of_eq hnle, hmono, hrmono, ⟨k, hkn, hs, hr, na⟩,
-      fun _ _ => Or.inr ⟨k, start ▸ Nat.zero_le k, hnle ▸ hkn, hs, hr, na⟩⟩
+    obtain ⟨k, hkn, hs, hr, hsr, ha⟩ := pinned
+    exact ⟨Nat.le_of_eq hnle, hmono, ⟨k, hkn, hs, hr, ha⟩,
+      fun _ _ => Or.inr ⟨k, start ▸ Nat.zero_le k, hnle ▸ hkn, hs, hr, hsr, ha⟩⟩
   | step _ st ih => exact cinv_step ih st
 
-/-- A completed scan with unchanged `rd->hzgen` and `g->ready` must have observed the pin. -/
-theorem checked_scan_safe {owner : Nat → Nat} {s0 s : CState}
-    (start : s0.pos = 0) (idle : s0.armed = none)
+/-- A completed clean scan must have gathered every continuously protected pointer `p`. -/
+theorem checked_scan_safe {owner : Nat → Nat} {p : Nat} {s0 s : CState}
+    (start : s0.pos = 0)
     (hnle : s0.snapN = s0.n)
     (hmono : ∀ r, s0.snap r ≤ s0.gen r)
-    (hrmono : ∀ r, s0.ready r = true → s0.snapReady r = true)
-    (pinned : ∃ k, k < s0.n ∧ s0.slot k = true ∧ s0.ready (owner k) = true)
-    (r : CReach owner s0 s) (done : s.pos = s.snapN)
+    (pinned : ∃ k, k < s0.n ∧ s0.slot k = some p ∧
+      s0.ready (owner k) = true ∧ s0.snapReady (owner k) = true ∧ s0.armed k = false)
+    (r : CReach owner p s0 s) (done : s.pos = s.snapN)
     (cleanGen : ∀ k, k < s.snapN → s.gen (owner k) = s.snap (owner k))
     (cleanReady : ∀ k, k < s.snapN → s.snapReady (owner k) = true → s.ready (owner k) = true) :
-    s.seen = true := by
-  cases (creach_inv start idle hnle hmono hrmono pinned r).scan cleanGen cleanReady with
+    p ∈ s.gathered := by
+  cases (creach_inv start hnle hmono pinned r).scan cleanGen cleanReady with
   | inl a => exact a
   | inr b =>
     obtain ⟨k, hle, hkn, _⟩ := b
     rw [done] at hle
     exact absurd hkn (Nat.not_lt_of_le hle)
-
 end Hazard
 
 /-! ## 3. RC11 Weak-Memory Model and Ordering Proofs -/
@@ -1716,6 +1754,24 @@ theorem hzmark_sound (hash : Nat → Nat) (pins : List Nat) (p : Nat)
     bloomHas hash pins (hash p) = true ∧ bsearch pins.length pins p = true :=
   ⟨bloom_no_false_negatives hash pins p hm, bsearch_sound pins.length pins p (Nat.le_refl _) hs hm⟩
 
+/-- End-to-end hazard snapshot + filter soundness: any pointer `p` continuously protected
+    during a clean `hzsnap` scan passes both the Bloom filter and binary search in `hzmark`,
+    given that sorting preserves membership (`hperm`). -/
+theorem hzsnap_hzmark_sound (hash : Nat → Nat) {owner : Nat → Nat} {p : Nat}
+    {s0 s : Hazard.CState} (sorted : List Nat)
+    (start : s0.pos = 0)
+    (hnle : s0.snapN = s0.n)
+    (hmono : ∀ r, s0.snap r ≤ s0.gen r)
+    (pinned : ∃ k, k < s0.n ∧ s0.slot k = some p ∧
+      s0.ready (owner k) = true ∧ s0.snapReady (owner k) = true ∧ s0.armed k = false)
+    (r : Hazard.CReach owner p s0 s) (done : s.pos = s.snapN)
+    (cleanGen : ∀ k, k < s.snapN → s.gen (owner k) = s.snap (owner k))
+    (cleanReady : ∀ k, k < s.snapN → s.snapReady (owner k) = true → s.ready (owner k) = true)
+    (hs : Sorted sorted) (hperm : ∀ x, x ∈ s.gathered → x ∈ sorted) :
+    bloomHas hash sorted (hash p) = true ∧ bsearch sorted.length sorted p = true :=
+  hzmark_sound hash sorted p hs
+    (hperm p (Hazard.checked_scan_safe start hnle hmono pinned r done cleanGen cleanReady))
+
 end Filter
 
 /-! ## 5. Slab Queues and Callback Accounting (`slabqpush`, `slabqpop`, `slabrun`) -/
@@ -1815,8 +1871,236 @@ theorem spsc_pop_conserves : ∀ (q : List QNode),
   | none :: y :: r => spsc_pop_conserves (y :: r)
   | some _ :: _ :: _ => rfl
 
-
 end Slab
+
+/-! ## 6. Three-Bitmap Slot Lifecycle (`slotclaim`, `rdregister`, `teardown`, `reapdead`) -/
+
+namespace Slot
+
+/-- Single-slot projection of `g->used`, `g->ready`, `g->dead` plus thread/monitor ownership:
+    `live` = owned by a reader thread; `reaping` = popped by `xchg(&g->dead, 0)` for `draininl`/`slotflush`;
+    `clearing` = in `freed`, awaiting `g->ready &= ~freed` then `g->used &= ~freed`. -/
+structure State where
+  used     : Bool
+  ready    : Bool
+  dead     : Bool
+  live     : Bool
+  reaping  : Bool
+  clearing : Bool
+
+def init : State where
+  used     := false
+  ready    := false
+  dead     := false
+  live     := false
+  reaping  := false
+  clearing := false
+
+inductive Step : State → State → Prop where
+  | claim (s : State) (hFree : s.used = false) :
+      Step s { s with used := true, live := true }
+  | regFail (s : State) (hUsed : s.used = true) (hLive : s.live = true) (hNR : s.ready = false) :
+      Step s { s with used := false, live := false }
+  | regReady (s : State) (hUsed : s.used = true) (hLive : s.live = true) (hNR : s.ready = false) :
+      Step s { s with ready := true }
+  | teardown (s : State) (hLive : s.live = true) (hReady : s.ready = true) :
+      Step s { s with live := false, dead := true }
+  | xchgDead (s : State) (hDead : s.dead = true) :
+      Step s { s with dead := false, reaping := true }
+  | drainOom (s : State) (hReap : s.reaping = true) :
+      Step s { s with reaping := false, dead := true }
+  | flushDone (s : State) (hReap : s.reaping = true) :
+      Step s { s with reaping := false, clearing := true }
+  | clearReady (s : State) (hClr : s.clearing = true) (hReady : s.ready = true) :
+      Step s { s with ready := false }
+  | clearUsed (s : State) (hClr : s.clearing = true) (hNR : s.ready = false) :
+      Step s { s with clearing := false, used := false }
+
+inductive Reachable : State → Prop where
+  | init : Reachable init
+  | step {s s' : State} : Reachable s → Step s s' → Reachable s'
+
+structure Inv (s : State) : Prop where
+  ready_used  : s.ready = true → s.used = true
+  live_used   : s.live = true → s.used = true
+  dead_ready  : s.dead = true → s.ready = true
+  reap_ready  : s.reaping = true → s.ready = true
+  clear_used  : s.clearing = true → s.used = true
+  live_ndead  : s.live = true → s.dead = false
+  live_nreap  : s.live = true → s.reaping = false
+  live_nclear : s.live = true → s.clearing = false
+  dead_nreap  : s.dead = true → s.reaping = false
+  dead_nclear : s.dead = true → s.clearing = false
+  reap_nclear : s.reaping = true → s.clearing = false
+
+private theorem false_of_used_false {s : State} (h : Inv s) (hu : s.used = false) :
+    s.ready = false ∧ s.live = false ∧ s.dead = false ∧
+    s.reaping = false ∧ s.clearing = false := by
+  have hr : s.ready = false := by
+    cases h' : s.ready with
+    | false => rfl
+    | true => exact Bool.noConfusion (hu.symm.trans (h.ready_used h'))
+  have hl : s.live = false := by
+    cases h' : s.live with
+    | false => rfl
+    | true => exact Bool.noConfusion (hu.symm.trans (h.live_used h'))
+  have hd : s.dead = false := by
+    cases h' : s.dead with
+    | false => rfl
+    | true => exact Bool.noConfusion (hr.symm.trans (h.dead_ready h'))
+  have hp : s.reaping = false := by
+    cases h' : s.reaping with
+    | false => rfl
+    | true => exact Bool.noConfusion (hr.symm.trans (h.reap_ready h'))
+  have hc : s.clearing = false := by
+    cases h' : s.clearing with
+    | false => rfl
+    | true => exact Bool.noConfusion (hu.symm.trans (h.clear_used h'))
+  exact ⟨hr, hl, hd, hp, hc⟩
+
+theorem inv_step {s s' : State} (h : Inv s) (st : Step s s') : Inv s' := by
+  cases st with
+  | claim hFree =>
+    obtain ⟨hr, _, hd, hp, hc⟩ := false_of_used_false h hFree
+    exact ⟨fun _ => rfl, fun _ => rfl, fun e => Bool.noConfusion (hd.symm.trans e),
+      fun e => Bool.noConfusion (hp.symm.trans e), fun _ => rfl,
+      fun _ => hd, fun _ => hp, fun _ => hc,
+      fun e => Bool.noConfusion (hd.symm.trans e),
+      fun e => Bool.noConfusion (hd.symm.trans e),
+      fun e => Bool.noConfusion (hp.symm.trans e)⟩
+  | regFail hUsed hLive hNR =>
+    have hd := h.live_ndead hLive
+    have hp := h.live_nreap hLive
+    have hc := h.live_nclear hLive
+    exact ⟨fun e => Bool.noConfusion (hNR.symm.trans e), fun e => Bool.noConfusion e,
+      fun e => Bool.noConfusion (hd.symm.trans e),
+      fun e => Bool.noConfusion (hp.symm.trans e),
+      fun e => Bool.noConfusion (hc.symm.trans e),
+      fun e => Bool.noConfusion e, fun e => Bool.noConfusion e, fun e => Bool.noConfusion e,
+      fun e => Bool.noConfusion (hd.symm.trans e),
+      fun e => Bool.noConfusion (hd.symm.trans e),
+      fun e => Bool.noConfusion (hp.symm.trans e)⟩
+  | regReady hUsed hLive hNR =>
+    exact ⟨fun _ => hUsed, h.live_used, fun _ => rfl, fun _ => rfl, h.clear_used,
+      h.live_ndead, h.live_nreap, h.live_nclear, h.dead_nreap, h.dead_nclear, h.reap_nclear⟩
+  | teardown hLive hReady =>
+    have hp := h.live_nreap hLive
+    have hc := h.live_nclear hLive
+    exact ⟨h.ready_used, fun e => Bool.noConfusion e, fun _ => hReady, h.reap_ready, h.clear_used,
+      fun e => Bool.noConfusion e, fun e => Bool.noConfusion e, fun e => Bool.noConfusion e,
+      fun _ => hp, fun _ => hc, h.reap_nclear⟩
+  | xchgDead hDead =>
+    have hl : s.live = false := by
+      cases h' : s.live with
+      | false => rfl
+      | true => exact Bool.noConfusion ((h.live_ndead h').symm.trans hDead)
+    exact ⟨h.ready_used, h.live_used, fun e => Bool.noConfusion e,
+      fun _ => h.dead_ready hDead, h.clear_used,
+      fun _ => rfl, fun e => Bool.noConfusion (hl.symm.trans e), h.live_nclear,
+      fun e => Bool.noConfusion e, fun e => Bool.noConfusion e,
+      fun _ => h.dead_nclear hDead⟩
+  | drainOom hReap =>
+    have hl : s.live = false := by
+      cases h' : s.live with
+      | false => rfl
+      | true => exact Bool.noConfusion ((h.live_nreap h').symm.trans hReap)
+    exact ⟨h.ready_used, h.live_used, fun _ => h.reap_ready hReap,
+      fun e => Bool.noConfusion e, h.clear_used,
+      fun e => Bool.noConfusion (hl.symm.trans e), fun _ => rfl, h.live_nclear,
+      fun _ => rfl, fun _ => h.reap_nclear hReap, fun e => Bool.noConfusion e⟩
+  | flushDone hReap =>
+    have hl : s.live = false := by
+      cases h' : s.live with
+      | false => rfl
+      | true => exact Bool.noConfusion ((h.live_nreap h').symm.trans hReap)
+    have hd : s.dead = false := by
+      cases h' : s.dead with
+      | false => rfl
+      | true => exact Bool.noConfusion ((h.dead_nreap h').symm.trans hReap)
+    exact ⟨h.ready_used, h.live_used, h.dead_ready, fun e => Bool.noConfusion e,
+      fun _ => h.ready_used (h.reap_ready hReap),
+      h.live_ndead, fun _ => rfl, fun e => Bool.noConfusion (hl.symm.trans e),
+      fun _ => rfl, fun e => Bool.noConfusion (hd.symm.trans e), fun e => Bool.noConfusion e⟩
+  | clearReady hClr hReady =>
+    have hd : s.dead = false := by
+      cases h' : s.dead with
+      | false => rfl
+      | true => exact Bool.noConfusion ((h.dead_nclear h').symm.trans hClr)
+    have hp : s.reaping = false := by
+      cases h' : s.reaping with
+      | false => rfl
+      | true => exact Bool.noConfusion ((h.reap_nclear h').symm.trans hClr)
+    exact ⟨fun e => Bool.noConfusion e, h.live_used,
+      fun e => Bool.noConfusion (hd.symm.trans e),
+      fun e => Bool.noConfusion (hp.symm.trans e), h.clear_used,
+      h.live_ndead, h.live_nreap, h.live_nclear, h.dead_nreap, h.dead_nclear, h.reap_nclear⟩
+  | clearUsed hClr hNR =>
+    have hl : s.live = false := by
+      cases h' : s.live with
+      | false => rfl
+      | true => exact Bool.noConfusion ((h.live_nclear h').symm.trans hClr)
+    have hd : s.dead = false := by
+      cases h' : s.dead with
+      | false => rfl
+      | true => exact Bool.noConfusion ((h.dead_nclear h').symm.trans hClr)
+    have hp : s.reaping = false := by
+      cases h' : s.reaping with
+      | false => rfl
+      | true => exact Bool.noConfusion ((h.reap_nclear h').symm.trans hClr)
+    exact ⟨fun e => Bool.noConfusion (hNR.symm.trans e),
+      fun e => Bool.noConfusion (hl.symm.trans e),
+      fun e => Bool.noConfusion (hd.symm.trans e),
+      fun e => Bool.noConfusion (hp.symm.trans e),
+      fun e => Bool.noConfusion e,
+      h.live_ndead, h.live_nreap, fun _ => rfl,
+      h.dead_nreap, fun _ => rfl, fun _ => rfl⟩
+
+theorem invariants {s : State} (hr : Reachable s) : Inv s := by
+  induction hr with
+  | init =>
+    exact ⟨fun e => Bool.noConfusion e, fun e => Bool.noConfusion e,
+      fun e => Bool.noConfusion e, fun e => Bool.noConfusion e,
+      fun e => Bool.noConfusion e, fun e => Bool.noConfusion e,
+      fun e => Bool.noConfusion e, fun e => Bool.noConfusion e,
+      fun e => Bool.noConfusion e, fun e => Bool.noConfusion e,
+      fun e => Bool.noConfusion e⟩
+  | step _ st ih => exact inv_step ih st
+
+/-- Any slot free for `slotclaim` (`g->used == 0`) has no stale `ready`/`dead` bits
+    and no concurrent reader or monitor flush in flight. -/
+theorem claim_clean {s : State} (hr : Reachable s) (hFree : s.used = false) :
+    s.ready = false ∧ s.live = false ∧ s.dead = false ∧
+    s.reaping = false ∧ s.clearing = false :=
+  false_of_used_false (invariants hr) hFree
+
+/-- While `reapdead` is running `draininl`/`slotflush`, the slot has no live reader
+    and remains pinned in `g->used` and `g->ready`. -/
+theorem reap_exclusive {s : State} (hr : Reachable s) (hReap : s.reaping = true) :
+    s.live = false ∧ s.used = true ∧ s.ready = true := by
+  have inv := invariants hr
+  have hl : s.live = false := by
+    cases h' : s.live with
+    | false => rfl
+    | true => exact Bool.noConfusion ((inv.live_nreap h').symm.trans hReap)
+  exact ⟨hl, inv.ready_used (inv.reap_ready hReap), inv.reap_ready hReap⟩
+
+/-- Non-vacuity witness: full lifecycle including `draininl` OOM retry, two-step release, and reuse. -/
+theorem cycle_with_oom_reachable :
+    ∃ s : State, Reachable s ∧ s.used = true ∧ s.live = true ∧ s.ready = false := by
+  have h0 : Reachable init := .init
+  have h1 := h0.step (.claim _ rfl)
+  have h2 := h1.step (.regReady _ rfl rfl rfl)
+  have h3 := h2.step (.teardown _ rfl rfl)
+  have h4 := h3.step (.xchgDead _ rfl)
+  have h5 := h4.step (.drainOom _ rfl)
+  have h6 := h5.step (.xchgDead _ rfl)
+  have h7 := h6.step (.flushDone _ rfl)
+  have h8 := h7.step (.clearReady _ rfl rfl)
+  have h9 := h8.step (.clearUsed _ rfl rfl)
+  have h10 := h9.step (.claim _ rfl)
+  exact ⟨_, h10, rfl, rfl, rfl⟩
+
+end Slot
 
 #print axioms Quorum.reclaim_safe
 #print axioms Quorum.no_lost_wakeup
@@ -1841,10 +2125,14 @@ end Slab
 #print axioms Filter.bloom_no_false_negatives
 #print axioms Filter.bsearch_sound
 #print axioms Filter.hzmark_sound
+#print axioms Filter.hzsnap_hzmark_sound
 #print axioms Slab.slabrun_partition
 #print axioms Slab.spsc_push_nonempty
 #print axioms Slab.spsc_pop_nonempty
 #print axioms Slab.spsc_push_count
 #print axioms Slab.spsc_pop_conserves
+#print axioms Slot.claim_clean
+#print axioms Slot.reap_exclusive
+#print axioms Slot.cycle_with_oom_reachable
 
 end Xrcu
