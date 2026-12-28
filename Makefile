@@ -122,7 +122,7 @@ endif
 	SHARED_CC_LIB :=
 else
 	STATIC_CC_CMD :=
-	STATIC_CC_OBJ :=
+	STATIC_CC_OBJ := 
 ifneq ($(IS_CLANG_CL)$(IS_MINGW),)
 	SHARED_CC_LIB := $(LIB_IMPLIB)
 else
@@ -181,21 +181,33 @@ include fuzz/config.mk
 
 FUZZ_MAIN_OBJECT := $(BUILD_DIR)/$(FUZZ_MAIN).o
 FUZZ_OBJECTS     := $(addprefix $(BUILD_DIR)/,$(addsuffix .o,$(FUZZ_TARGETS)))
-FUZZ_BINS        := $(addprefix $(BUILD_DIR)/,$(FUZZ_TARGETS))
+FUZZ_BINS        := $(addprefix $(BUILD_DIR)/,$(addsuffix $(EXE_EXT),$(FUZZ_TARGETS)))
+FUZZ_XRCU_DEP    := $(if $(filter 1,$(STATIC)),$(STATIC_CC_OBJ),$(XRCU_LIB))
 
 $(BUILD_DIR)/%.cxx.o: $(MKFILE_DIR)/fuzz/%.cxx | $(BUILD_DIR)
+ifneq ($(IS_CLANG_CL),)
+	$(CXX) $(CXXFLAGS) $(FUZZ_FLAGS) /I$(MKFILE_DIR) /c $< /Fo$@
+else
 	$(CXX) -c $< -o $@ $(CXXFLAGS) $(FUZZ_FLAGS) -I$(MKFILE_DIR)
+endif
 
 $(BUILD_DIR)/$(FUZZ_MAIN).o: $(MKFILE_DIR)/fuzz/$(FUZZ_MAIN) | $(BUILD_DIR)
+ifneq ($(IS_CLANG_CL),)
+	$(CXX) $(CXXFLAGS) $(FUZZ_FLAGS) /I$(MKFILE_DIR) /c $< /Fo$@
+else
 	$(CXX) -c $< -o $@ $(CXXFLAGS) $(FUZZ_FLAGS) -I$(MKFILE_DIR)
+endif
 
-$(BUILD_DIR)/%: $(BUILD_DIR)/%.cxx.o $(FUZZ_MAIN_OBJECT) $(XRCU_LIB)
-	$(CXX) -o $@ $^ $(CXXFLAGS) $(FUZZ_FLAGS) $(LDFLAGS) \
-		-L$(BUILD_DIR) -Wl,-rpath,$(BUILD_DIR) -lxrcu
+$(FUZZ_BINS): $(BUILD_DIR)/%$(EXE_EXT): $(BUILD_DIR)/%.cxx.o $(FUZZ_MAIN_OBJECT) $(FUZZ_XRCU_DEP)
+ifneq ($(IS_CLANG_CL),)
+	$(CXX) $(CXXFLAGS) $(FUZZ_FLAGS) $(BUILD_DIR)/$*.cxx.o $(FUZZ_MAIN_OBJECT) $(STATIC_CC_OBJ) $(SHARED_CC_LIB) /Fe$@ /link $(LDFLAGS)
+else
+	$(CXX) -o $@ $(BUILD_DIR)/$*.cxx.o $(FUZZ_MAIN_OBJECT) $(STATIC_CC_OBJ) $(CXXFLAGS) $(FUZZ_FLAGS) $(LDFLAGS) $(SHARED_CC_LIB)
+endif
 
 gfuzz-std: $(FUZZ_BINS)
 
-LIBFUZZER_BINS := $(addsuffix _lf,$(FUZZ_BINS))
+LIBFUZZER_BINS := $(addprefix $(BUILD_DIR)/,$(addsuffix _lf$(EXE_EXT),$(FUZZ_TARGETS)))
 
 $(BUILD_DIR)/xrcu_fuzz.o: $(MKFILE_DIR)/xrcu.c | $(BUILD_DIR)
 	$(FUZZ_CC) $(FUZZ_LIBFUZZER_CFLAGS) -c $< -o $@
@@ -203,33 +215,39 @@ $(BUILD_DIR)/xrcu_fuzz.o: $(MKFILE_DIR)/xrcu.c | $(BUILD_DIR)
 $(BUILD_DIR)/thrd_tsan_shim.o: $(MKFILE_DIR)/fuzz/thrd_tsan_shim.c | $(BUILD_DIR)
 	$(FUZZ_CC) $(FUZZ_LIBFUZZER_CFLAGS) -c $< -o $@
 
-$(BUILD_DIR)/%_lf: $(MKFILE_DIR)/fuzz/%.cxx $(BUILD_DIR)/xrcu_fuzz.o $(BUILD_DIR)/thrd_tsan_shim.o
+$(LIBFUZZER_BINS): $(BUILD_DIR)/%_lf$(EXE_EXT): $(MKFILE_DIR)/fuzz/%.cxx $(BUILD_DIR)/xrcu_fuzz.o $(BUILD_DIR)/thrd_tsan_shim.o
 	$(FUZZ_CXX) $(FUZZ_LIBFUZZER_CXXFLAGS) -I$(MKFILE_DIR) \
 		$(BUILD_DIR)/thrd_tsan_shim.o $< $(BUILD_DIR)/xrcu_fuzz.o -o $@
 
 gfuzz-libfuzzer:
+ifeq ($(IS_CLANG_CL)$(IS_MINGW),)
 	@if command -v $(FUZZ_CC) >/dev/null 2>&1 && \
-		command -v $(FUZZ_CXX) >/dev/null 2>&1; then \
+		command -v $(FUZZ_CXX) >/dev/null 2>&1 && \
+		printf '#include <atomic>\nextern "C" int LLVMFuzzerTestOneInput(const unsigned char*, unsigned long){return 0;}\n' | \
+		$(FUZZ_CXX) -x c++ $(FUZZ_LIBFUZZER_CXXFLAGS) - -o /dev/null >/dev/null 2>&1; then \
 		$(MAKE) FUZZ_CC=$(FUZZ_CC) FUZZ_CXX=$(FUZZ_CXX) $(LIBFUZZER_BINS); \
 	fi
+endif
 
 gfuzz: gfuzz-std gfuzz-libfuzzer
 
-fuzz: builddir
+fuzz: gfuzz | $(BUILD_DIR)
+	@set -e; for t in $(FUZZ_TARGETS); do \
+		"$(BUILD_DIR)/$$t$(EXE_EXT)" $(FUZZ_ITERS); \
+	done
+ifeq ($(IS_CLANG_CL)$(IS_MINGW),)
 	@for t in $(FUZZ_TARGETS); do \
-		$(BUILD_DIR)/$$t $(FUZZ_ITERS); \
-	done && \
-	for t in $(FUZZ_TARGETS); do \
-		if [ -f "$(BUILD_DIR)/$${t}_lf" ]; then \
+		if [ -f "$(BUILD_DIR)/$${t}_lf$(EXE_EXT)" ]; then \
 			$(MKDIR) "$(BUILD_DIR)/corpus/$${t}" && \
 			TSAN_OPTIONS="halt_on_error=1:handle_int=0" \
-				"$(BUILD_DIR)/$${t}_lf" \
+				"$(BUILD_DIR)/$${t}_lf$(EXE_EXT)" \
 				"$(BUILD_DIR)/corpus/$${t}" \
 				-max_total_time=$(FUZZ_TIME) \
 				-artifact_prefix="$(BUILD_DIR)/corpus/$${t}/" \
 				|| true; \
 		fi; \
 	done
+endif
 
 lean4-xrcu-prover:
 	lean verify/xrcu.lean
