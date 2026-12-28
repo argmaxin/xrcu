@@ -1054,7 +1054,7 @@ reapdead(struct leaf* l)
         }
         if (freed) {
             fetchsub(l->nthr, (size_t) popcountll(freed));
-            atomic_fetch_and_explicit(&g->ready, ~freed, memory_order_relaxed);
+            atomic_fetch_and_explicit(&g->ready, ~freed, memory_order_release);
             atomic_fetch_and_explicit(&g->used, ~freed, memory_order_release);
         }
     }
