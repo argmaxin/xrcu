@@ -77,7 +77,7 @@ Refer to doxygen page [here](https://xrcu.argmax.in/xrcu) and `xrcu.h` for more 
 * Primary testing has been on Linux x86-64 (UMA).
 * Hardware testing on Linux (5.10.4, `rv64imafdc`) has been done for RV64 (`MilkV Duo256M`).
 * Tests in GitHub CI for Windows (Clang-cl + UCRT / GCC + MinGW) and Linux aarm64 have been done. 
-* FreeBSD and NUMA testing in particular is sparse/untested, though should work.
+* NUMA testing in particular is sparse/untested as I lack the necessary hardware, though should work. Contributions with NUMA hardware testing are much appreciated.
 
 ## Contribution
 
