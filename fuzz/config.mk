@@ -27,4 +27,8 @@ FUZZ_FLAGS              ?= -O2 -pthread
 FUZZ_ITERS              ?= 10000
 FUZZ_LIBFUZZER_CFLAGS   ?= -std=c11 -O1 -g -fsanitize=fuzzer-no-link,thread,undefined -pthread
 FUZZ_LIBFUZZER_CXXFLAGS ?= -std=c++20 -O1 -g -fsanitize=fuzzer,thread,undefined -pthread
+ifeq ($(STATIC),)
+FUZZ_LIBFUZZER_CFLAGS	+= -static
+FUZZ_LIBFUZZER_CXXFLAGS	+= -static
+endif
 FUZZ_TIME               ?= 300

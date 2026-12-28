@@ -8,4 +8,4 @@ BENCH_FLAGS_EXTRA="-static" \
 LDFLAGS= \
 BENCH_NO_LIBURCU=1 \
 STATIC=1 \
-make gbench gtest build -j$(nproc)
+make gbench gtest gfuzz-std build -j$(nproc)

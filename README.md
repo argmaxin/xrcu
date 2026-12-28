@@ -70,7 +70,7 @@ See `examples/` and documentation for more details and concrete examples.
 
 ## Documentation
 
-Refer to doxygen page [here](https://xrcu.argmax.in/xrcu) and `xrcu.h` for more details.
+Refer to doxygen page [here](https://xrcu.argmax.in/) and `xrcu.h` for more details.
 
 ## Portability & Limitations
 
