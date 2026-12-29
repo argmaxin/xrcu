@@ -61,8 +61,8 @@
 #    else
 #        define XRCU_CHECK
 #    endif /*& __has_attribute(warn_unused_result) */
-
-
+#
+#
 #    if defined(__cplusplus)
 #        include <atomic>
 #        define XRCU_ATOMIC_NS_ ::std::
@@ -70,7 +70,11 @@ extern "C" {
 #    else
 #        include <stdatomic.h>
 #        define XRCU_ATOMIC_NS_
-#    endif /*& defined(__cplusplus) */
+#        if defined(__STDC_NO_ATOMICS__)
+#            error "xrcu: need standard atomics (__STDC_NO_ATOMICS__)"
+#        endif /*& defined(__STDC_NO_ATOMICS__) */
+#    endif     /*& defined(__cplusplus) */
+
 
 /** Opaque handle to an xRCU reclamation domain. */
 typedef struct xrcu xrcu_t;
@@ -112,6 +116,85 @@ typedef struct xrcu_alloc
     /** Opaque user pointer forwarded to @ref alloc and @ref free. */
     void* ctx;
 } xrcu_alloc_t;
+
+/**
+ * @brief Begin an RCU read-side critical section.
+ *
+ * Emits a compiler barrier; no atomic RMW or memory fence is executed on the
+ * read path. Must be paired with xrcu_read_unlock().
+ */
+#    define xrcu_read_lock(rcu)                                                \
+        ((void) (rcu), XRCU_ATOMIC_NS_ atomic_signal_fence(                    \
+                           XRCU_ATOMIC_NS_ memory_order_acq_rel                \
+                       ))
+
+/**
+ * @brief End an RCU read-side critical section.
+ */
+#    define xrcu_read_unlock(rcu)                                              \
+        ((void) (rcu), XRCU_ATOMIC_NS_ atomic_signal_fence(                    \
+                           XRCU_ATOMIC_NS_ memory_order_acq_rel                \
+                       ))
+
+/**
+ * @brief Publish @p val to atomic pointer @p dst with release semantics.
+ */
+#    define xrcu_assign_ptr(dst, val)                                          \
+        XRCU_ATOMIC_NS_ atomic_store_explicit(                                 \
+            (dst), (val), XRCU_ATOMIC_NS_ memory_order_release                 \
+        )
+
+/**
+ * @brief Load an RCU-protected atomic pointer from @p src with acquire
+ *        semantics.
+ */
+#    define xrcu_deref(src)                                                    \
+        XRCU_ATOMIC_NS_ atomic_load_explicit(                                  \
+            (src), XRCU_ATOMIC_NS_ memory_order_acquire                        \
+        )
+
+/**
+ * @brief Atomically replace the pointer at @p dst with @p val and return the
+ *        previous pointer with acquire-release semantics.
+ */
+#    define xrcu_xchg_ptr(dst, val)                                            \
+        XRCU_ATOMIC_NS_ atomic_exchange_explicit(                              \
+            (dst), (val), XRCU_ATOMIC_NS_ memory_order_acq_rel                 \
+        )
+
+
+/**
+ * @brief Atomically compare the pointer at @p dst with @p expected, and if
+ *        equal, replace it with @p desired using acquire-release ordering on
+ *        success and acquire ordering on failure.
+ *
+ * On failure, @p expected is updated with the current value loaded from @p dst.
+ *
+ * @param dst      Pointer to the atomic pointer object.
+ * @param expected Pointer to the expected pointer value (updated on failure).
+ * @param desired  New pointer value to store if comparison succeeds.
+ * @return true if the exchange succeeded, false otherwise.
+ */
+#    define xrcu_cmpxchg_ptr(dst, expected, desired)                           \
+        XRCU_ATOMIC_NS_ atomic_compare_exchange_strong_explicit(               \
+            (dst), (expected), (desired),                                      \
+            XRCU_ATOMIC_NS_ memory_order_acq_rel,                              \
+            XRCU_ATOMIC_NS_ memory_order_acquire                               \
+        )
+
+/**
+ * @brief Weak variant of xrcu_cmpxchg_ptr() permitted to fail spuriously.
+ *
+ * Prefer inside CAS retry loops on LL/SC architectures (such as ARM64) to
+ * avoid redundant inner retry instructions.
+ */
+#    define xrcu_cmpxchg_weak_ptr(dst, expected, desired)                      \
+        XRCU_ATOMIC_NS_ atomic_compare_exchange_weak_explicit(                 \
+            (dst), (expected), (desired),                                      \
+            XRCU_ATOMIC_NS_ memory_order_acq_rel,                              \
+            XRCU_ATOMIC_NS_ memory_order_acquire                               \
+        )
+
 
 /**
  * @brief Create a new xRCU domain and start its background monitor threads.
@@ -267,43 +350,8 @@ XRCU_API void xrcu_unpin(xrcu_t* rcu, uint32_t slot);
  */
 XRCU_API uint64_t xrcu_reclaimed(xrcu_t const* rcu);
 
-/**
- * @brief Begin an RCU read-side critical section.
- *
- * Emits a compiler barrier; no atomic RMW or memory fence is executed on the
- * read path. Must be paired with xrcu_read_unlock().
- */
-#    define xrcu_read_lock(rcu)                                                \
-        ((void) (rcu), XRCU_ATOMIC_NS_ atomic_signal_fence(                    \
-                           XRCU_ATOMIC_NS_ memory_order_acq_rel                \
-                       ))
-
-/**
- * @brief End an RCU read-side critical section.
- */
-#    define xrcu_read_unlock(rcu)                                              \
-        ((void) (rcu), XRCU_ATOMIC_NS_ atomic_signal_fence(                    \
-                           XRCU_ATOMIC_NS_ memory_order_acq_rel                \
-                       ))
-
-/**
- * @brief Publish @p val to atomic pointer @p dst with release semantics.
- */
-#    define xrcu_assign_ptr(dst, val)                                          \
-        XRCU_ATOMIC_NS_ atomic_store_explicit(                                 \
-            (dst), (val), XRCU_ATOMIC_NS_ memory_order_release                 \
-        )
-
-/**
- * @brief Load an RCU-protected atomic pointer from @p src with acquire
- *        semantics.
- */
-#    define xrcu_deref(src)                                                    \
-        XRCU_ATOMIC_NS_ atomic_load_explicit(                                  \
-            (src), XRCU_ATOMIC_NS_ memory_order_acquire                        \
-        )
-
 #    if defined(__cplusplus)
 }
 #    endif /*& defined(__cplusplus) */
+
 #endif     /*& !defined(XRCU_H) */
